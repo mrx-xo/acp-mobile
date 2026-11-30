@@ -1378,9 +1378,18 @@ func openChromePage(t *testing.T, pageURL string) *chromePage {
 		cancel()
 		t.Fatal(err)
 	}
+	// Cleanup below never runs when the test binary is killed or times out;
+	// the watchdog stops the browser in that case. See reapWhenTestProcessDies.
+	stopWatchdog, err := reapWhenTestProcessDies(cmd.Process.Pid)
+	if err != nil {
+		cancel()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		cancel()
 		_ = cmd.Wait()
+		stopWatchdog()
 	})
 	lineCh := make(chan string, 20)
 	go func() {
