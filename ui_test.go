@@ -702,6 +702,16 @@ func TestThoughtProgressRenderingLiveAndReplay(t *testing.T) {
 	})
 	mux.Handle("/ws", &websocket.Server{
 		Handler: func(ws *websocket.Conn) {
+			var ignored string
+			// The page can also dial a bare /ws at startup, before the session
+			// card is clicked, depending on timing. Counting that dial shifted
+			// every later connection by one and fed the second reload the
+			// third connection's script. Number only this session's dials.
+			if ws.Request().URL.Query().Get("sock") != "4242" {
+				for websocket.Message.Receive(ws, &ignored) == nil {
+				}
+				return
+			}
 			connectionMu.Lock()
 			connectionCount++
 			connection := connectionCount
@@ -754,7 +764,6 @@ func TestThoughtProgressRenderingLiveAndReplay(t *testing.T) {
 				websocket.Message.Send(ws, `{"jsonrpc":"2.0","method":"acp-multiplex/replay_complete"}`)
 			}
 
-			var ignored string
 			for websocket.Message.Receive(ws, &ignored) == nil {
 			}
 		},
