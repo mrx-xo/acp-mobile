@@ -1676,6 +1676,16 @@ func openComposerTestPage(t *testing.T, height, screenHeight int) *chromePage {
 		"width": 390, "height": height, "screenWidth": 390, "screenHeight": screenHeight,
 		"deviceScaleFactor": 1, "mobile": true,
 	})
+	// Brave's fingerprint protection reports the real display from screen.*
+	// and ignores screenWidth/screenHeight above, so the viewport code reads
+	// 1440x900 instead of a phone. Pin the emulated values before any page
+	// script runs; in Chrome this matches what emulation already reports.
+	// Brave only runs injected scripts once the Page domain is enabled.
+	page.call(t, "Page.enable", map[string]interface{}{})
+	page.call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]interface{}{
+		"source": fmt.Sprintf(`for (const [k, v] of Object.entries({width: %d, height: %d, availWidth: %d, availHeight: %d}))
+			Object.defineProperty(Screen.prototype, k, {get: () => v, configurable: true});`, 390, screenHeight, 390, screenHeight),
+	})
 	page.call(t, "Page.reload", map[string]interface{}{})
 	page.waitFor(t, `typeof sendPromptText === 'function'`)
 	return page
