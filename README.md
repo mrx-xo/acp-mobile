@@ -17,6 +17,13 @@ Discovers all live acp-multiplex sockets on the machine, groups them by project,
 - **Auth** — random 256-bit authkey (generated on first run, stored in `~/.acp-mobile/authkey`)
 - **Security hardening** — CSRF protection, DNS rebinding protection, CSP headers, XSS-safe markdown
 
+## Orrery views
+
+Tap the Orrery title at the top to cycle through Projects, Sessions (most
+recent first), and Machines. Machines groups live chats by their owning
+machine, using fleet display names. Pinned chats stay first within each
+group. Your selected view is remembered after reload.
+
 ## Message spacing and copying
 
 Sent and queued prompts retain their original line breaks, blank lines, tabs,

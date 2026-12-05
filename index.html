@@ -5485,7 +5485,7 @@ async function fbOpenFile(filePath) {
 // --- Orrery (home screen: session list) ---
 
 let discoverMode = false;
-let sortMode = localStorage.getItem('acp-sort') || 'project'; // 'project' or 'recent'
+let sortMode = localStorage.getItem('acp-sort') || 'project'; // 'project', 'recent', or 'machine'
 let lastSessions = [];
 // Fleet hub: our own machine id and the registry from /api/sessions.
 // MACHINES is empty on a node or a hub with no peers.
@@ -5596,7 +5596,7 @@ function isUnread(session) {
   return session.lastActivity > getLastViewed(session);
 }
 function toggleSort() {
-  sortMode = sortMode === 'project' ? 'recent' : 'project';
+  sortMode = sortMode === 'project' ? 'recent' : sortMode === 'recent' ? 'machine' : 'project';
   localStorage.setItem('acp-sort', sortMode);
   renderSessions(lastSessions);
 }
@@ -5667,9 +5667,8 @@ async function loadSessions(silent) {
     sessions = applyLatestStatuses(sessions);
     if (sessions.length === 0) {
       discoverMode = true;
-      lastSessions = [];
       lastSessionsJson = '[]';
-      navListEl.innerHTML = '<div id="nav-empty">No active sessions</div>';
+      renderSessions([]);
       return;
     }
     discoverMode = true;
@@ -5809,7 +5808,12 @@ function renderSessions(sessions) {
   lastSessions = sessions;
   navListEl.innerHTML = '';
   document.getElementById('nav-mode-text').textContent =
-    sortMode === 'project' ? 'Projects' : 'Sessions';
+    sortMode === 'machine' ? 'Machines' : sortMode === 'project' ? 'Projects' : 'Sessions';
+
+  if (!sessions.length) {
+    navListEl.innerHTML = '<div id="nav-empty">No active sessions</div>';
+    return;
+  }
 
   if (sortMode === 'recent') {
     // Flat list sorted by lastActivity descending, pinned chats first
@@ -5820,15 +5824,17 @@ function renderSessions(sessions) {
     return;
   }
 
-  // Group by project
+  // Group by stable machine ID or project name. Unlabelled sessions belong to the hub.
+  const byMachine = sortMode === 'machine';
+  const groupLabel = key => byMachine ? (key ? machineName(key) : 'This machine') : key;
   const groups = new Map();
   for (const s of sessions) {
-    const proj = s.project || 'unknown';
+    const proj = byMachine ? (s.machine || HUB_MACHINE) : (s.project || 'unknown');
     if (!groups.has(proj)) groups.set(proj, []);
     groups.get(proj).push(s);
   }
 
-  const sortedKeys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  const sortedKeys = [...groups.keys()].sort((a, b) => groupLabel(a).localeCompare(groupLabel(b)) || a.localeCompare(b));
 
   for (const proj of sortedKeys) {
     const group = groups.get(proj);
@@ -5838,13 +5844,15 @@ function renderSessions(sessions) {
     const header = document.createElement('div');
     header.className = 'project-header';
     const headerLabel = document.createElement('span');
-    headerLabel.textContent = proj;
+    headerLabel.textContent = groupLabel(proj);
     header.appendChild(headerLabel);
-    const addBtn = document.createElement('button');
-    addBtn.className = 'ph-add';
-    addBtn.textContent = '+';
-    addBtn.onclick = (e) => { e.stopPropagation(); spawnInGroup(group, proj); };
-    header.appendChild(addBtn);
+    if (!byMachine) {
+      const addBtn = document.createElement('button');
+      addBtn.className = 'ph-add';
+      addBtn.textContent = '+';
+      addBtn.onclick = (e) => { e.stopPropagation(); spawnInGroup(group, proj); };
+      header.appendChild(addBtn);
+    }
     groupEl.appendChild(header);
 
     for (const s of pinnedFirst(group)) {
