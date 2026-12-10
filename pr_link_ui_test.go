@@ -77,6 +77,19 @@ func (f *fakeOccult) postCount() int {
 	return len(f.posts)
 }
 
+// Occult's real response bodies, byte for byte.  A refusal is what writeError
+// in Occult's internal/server/server.go writes (json.Encoder, so a trailing
+// newline); an acceptance is what handleHandoff in internal/server/pr.go
+// writes through writeJSON (map keys sorted).  Occult pins the refusal shape
+// in TestPRProjectNotRegisteredBodyIsPinned.
+func occultError(code string) string {
+	return `{"error":{"code":"` + code + `","message":"` + strings.ReplaceAll(code, "_", " ") + `"}}` + "\n"
+}
+
+func occultAccepted(notified int) string {
+	return fmt.Sprintf(`{"accepted":true,"name":"widgets","notified":%d,"number":12,"project":"p"}`+"\n", notified)
+}
+
 func (f *fakeOccult) reply(status int, body string) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
@@ -170,7 +183,7 @@ func TestPRLinkMarkup(t *testing.T) {
 	const tagged = `<p><a href="https://github.com/o/r/pull/12" target="_blank" rel="noopener" data-pr-link>Pull request 12</a></p>`
 	t.Run("on", func(t *testing.T) {
 		page, _ := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
-			return f.reply(200, `{}`)
+			return f.reply(200, occultAccepted(1))
 		})
 		render := func(md string) string { return page.eval(t, fmt.Sprintf(`renderMarkdown(%q)`, md)).(string) }
 		if got := render(prLinkMarkdown); got != tagged {
@@ -204,6 +217,74 @@ func TestPRLinkMarkup(t *testing.T) {
 	})
 }
 
+// The accept and reject cases are copied from TestParse and TestParseRejects
+// in Occult's internal/prlink/prlink_test.go, so the page marks exactly the
+// links Occult accepts.  Closest existing case: TestPRLinkMarkup, which checks
+// the rendered markup for a few links; this one tables the rule itself.
+func TestPRLinkMatcherMirrorsOccult(t *testing.T) {
+	page, _ := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
+		return f.reply(200, occultAccepted(1))
+	})
+	accept := []string{
+		"https://omphalos.io/mr-x/casa/pulls/12",
+		"https://omphalos.io/mr-x/casa/pulls/12/files",
+		"https://omphalos.io/mr-x/casa/pulls/12/commits",
+		"https://omphalos.io/mr-x/casa/pulls/12#issuecomment-3",
+		"https://omphalos.io/mr-x/casa/pulls/12/",
+		"https://OMPHALOS.io/mr-x/casa/pulls/12",
+		"https://github.com/owner/repo/pull/7",
+		"https://github.com/owner/repo/pull/7/files",
+		"https://GitHub.com/Owner/Repo/pull/7",
+		// Not in Occult's table, but accepted by the same rule there.
+		"https://git.example.com/o/r/pulls/3?x=1",
+		"https://omphalos.io:3001/mr-x/casa/pulls/12",
+	}
+	reject := []string{
+		"",
+		"http://omphalos.io/mr-x/casa/pulls/12",
+		"omphalos.io/mr-x/casa/pulls/12",
+		"https://omphalos.io/mr-x/casa/pulls/abc",
+		"https://omphalos.io/mr-x/casa/pulls/0",
+		"https://omphalos.io/mr-x/casa/pulls/-3",
+		"https://omphalos.io/mr-x/casa/pulls/+3",
+		"https://omphalos.io/mr-x/casa/pulls/99999999999999999999",
+		"https://github.com/owner/repo/issues/7",
+		"https://github.com/owner/repo/pulls/7",
+		"https://omphalos.io/mr-x/casa/pull/12",
+		"https://omphalos.io/mr-x/casa/pulls/12/checks",
+		"https://omphalos.io/mr-x/casa/pulls/12/files/more",
+		"https://user@omphalos.io/mr-x/casa/pulls/12",
+		"https://user:pw@omphalos.io/mr-x/casa/pulls/12",
+		"https://omphalos.io/mr-x/casa/pulls/12#" + strings.Repeat("a", 2048),
+		"https://omphalos.io/-mr/casa/pulls/12",
+		"https://omphalos.io/mr-x/-casa/pulls/12",
+		"https://omphalos.io/../casa/pulls/12",
+		"https://omphalos.io/mr-x/./pulls/12",
+		"https://omphalos.io/mr%20x/casa/pulls/12",
+		"https://omphalos.io/mr-x/ca$a/pulls/12",
+		"https://omphalos.io/mr-x%2Fcasa/pulls/12",
+		"https://omphalos.io/mr-x//pulls/12",
+		"https://-oops.io/mr-x/casa/pulls/12",
+		"https:///mr-x/casa/pulls/12",
+		// The old pattern's gaps: no end anchor, path word not tied to host.
+		"https://github.com/o/r/pull/12abc",
+		"https://github.com/o/r/pull/12/checks",
+		"https://omphalos.io/mr-x/casa/PULLS/12",
+		"https://omphalos.io/mr-x/casa/pulls/12/FILES",
+	}
+	check := func(url string, want bool) {
+		if got := page.eval(t, fmt.Sprintf(`isOccultPrLink(%q)`, url)); got != want {
+			t.Errorf("isOccultPrLink(%q) = %v, want %v", url, got, want)
+		}
+	}
+	for _, u := range accept {
+		check(u, true)
+	}
+	for _, u := range reject {
+		check(u, false)
+	}
+}
+
 func TestPRLinkHandoffToasts(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -212,12 +293,15 @@ func TestPRLinkHandoffToasts(t *testing.T) {
 		toast      string
 		wantAction bool
 	}{
-		{"accepted notified 1", 200, `{"project":"p","number":12,"notified":1}`, "Sent to Occult", false},
-		{"accepted notified 0", 200, `{"project":"p","number":12,"notified":0}`, "Sent. Open Occult to view", false},
-		{"project not registered", 404, `{"error":"pr_project_not_registered"}`, "Not an Occult project", true},
-		{"remote unavailable", 503, `{"error":"pr_remote_unavailable"}`, "Occult unavailable", true},
-		{"not found", 404, `{"error":"pr_not_found"}`, "Occult unavailable", true},
-		{"not authorized", 401, `{"error":"unauthorized"}`, "Occult unavailable", true},
+		{"accepted notified 1", 200, occultAccepted(1), "Sent to Occult", false},
+		{"accepted notified 0", 200, occultAccepted(0), "Sent. Open Occult to view", false},
+		{"project not registered", 404, occultError("pr_project_not_registered"), "Not an Occult project", true},
+		{"not found", 404, occultError("pr_not_found"), "Pull request not found", true},
+		{"remote unavailable", 503, occultError("pr_remote_unavailable"), "Occult unavailable", true},
+		{"unsupported url", 400, occultError("unsupported_url"), "Occult unavailable", true},
+		{"not authorized", 401, occultError("unauthorized"), "Occult unavailable", true},
+		{"forbidden origin", 403, occultError("forbidden_origin"), "Occult unavailable", true},
+		{"internal error", 500, occultError("internal_error"), "Occult unavailable", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,7 +412,7 @@ func TestPRLinkSecondTapWhileInFlightIsIgnored(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-			fmt.Fprint(w, `{"project":"p","number":12,"notified":1}`)
+			fmt.Fprint(w, occultAccepted(1))
 		}
 	})
 	showPRLink(t, page, prLinkMarkdown)
@@ -351,7 +435,7 @@ func TestPRLinkSecondTapWhileInFlightIsIgnored(t *testing.T) {
 
 func TestPRLinkModifiedClicksAreNotIntercepted(t *testing.T) {
 	page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
-		return f.reply(200, `{"project":"p","number":12,"notified":1}`)
+		return f.reply(200, occultAccepted(1))
 	})
 	showPRLink(t, page, prLinkMarkdown)
 	// Synthetic events: on macOS a real ctrl-click is a context-menu gesture
@@ -434,7 +518,7 @@ func TestShowToastDurationsAndAction(t *testing.T) {
 // still connect: default-src no longer governs it once connect-src exists.
 func TestCSPConnectSrcKeepsOwnWebSocketWorking(t *testing.T) {
 	page, _ := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
-		return f.reply(200, `{}`)
+		return f.reply(200, occultAccepted(1))
 	})
 	if csp := page.eval(t, `fetch(location.href).then(r => r.headers.get('content-security-policy'))`).(string); !strings.Contains(csp, "connect-src 'self' http://127.0.0.1:") {
 		t.Fatalf("page CSP has no connect-src: %s", csp)

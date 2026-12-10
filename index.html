@@ -2899,7 +2899,7 @@ function renderMarkdown(text) {
     if (/^https?:\/\//i.test(url)) {
       var safeUrl = url.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       // Pull request links are marked for the Occult handoff (see below).
-      var prLink = OCCULT_ORIGIN && /^https:\/\/[^\/]+\/[^\/]+\/[^\/]+\/pulls?\/\d+/.test(safeUrl) ? ' data-pr-link' : '';
+      var prLink = OCCULT_ORIGIN && isOccultPrLink(url) ? ' data-pr-link' : '';
       return '<a href="' + safeUrl + '" target="_blank" rel="noopener"' + prLink + '>' + text + '</a>';
     }
     return text + ' (' + url + ')';
@@ -3999,6 +3999,30 @@ function showToast(msg, action) {
 
 // --- Occult handoff for pull request links ---
 
+// isOccultPrLink mirrors Occult's link rule (prlink.Parse in Occult's
+// internal/prlink/prlink.go), so only links Occult accepts are marked:
+// https, no user info, then /OWNER/REPO/pull/N on github.com and
+// /OWNER/REPO/pulls/N on any other host, an optional /files or /commits tab,
+// an optional trailing slash, and the end of the path (a query or fragment
+// may follow).  N is 1 to 9 digits and not zero.  A function declaration,
+// so renderMarkdown can call it before this point in the script runs.
+function isOccultPrLink(url) {
+  if (typeof url !== 'string' || url.length > 2048) return false;
+  // Only the scheme and host ignore case, as in Occult.
+  const m = /^[Hh][Tt][Tt][Pp][Ss]:\/\/([A-Za-z0-9][A-Za-z0-9.-]*)(?::[0-9]*)?\/([A-Za-z0-9._][A-Za-z0-9._-]*)\/([A-Za-z0-9._][A-Za-z0-9._-]*)\/(pulls?)\/([0-9]{1,9})(?:\/(?:files|commits))?\/?(?:[?#][\s\S]*)?$/.exec(url);
+  if (!m) return false;
+  const host = m[1].toLowerCase(), owner = m[2], repo = m[3], kind = m[4], number = Number(m[5]);
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..' || number <= 0) return false;
+  return kind === (host === 'github.com' ? 'pull' : 'pulls');
+}
+
+// Occult's failure toasts by its error code ({"error":{"code":...}}, as
+// written by writeError in Occult's internal/server/server.go).
+const OCCULT_FAILURE_TOASTS = {
+  pr_project_not_registered: 'Not an Occult project',
+  pr_not_found: 'Pull request not found'
+};
+
 let occultHandoffBusy = false;
 
 function occultToastLink(href) {
@@ -4028,10 +4052,10 @@ async function handOffPrLink(anchor) {
     const body = await res.json().catch(() => null);
     if (res.ok && body && Number.isFinite(body.notified)) {
       showToast(body.notified > 0 ? 'Sent to Occult' : 'Sent. Open Occult to view');
-    } else if (res.status === 404 && body && body.error === 'pr_project_not_registered') {
-      showToast('Not an Occult project', occultToastLink(href));
     } else {
-      showToast('Occult unavailable', occultToastLink(href));
+      const code = body && body.error && typeof body.error.code === 'string' ? body.error.code : '';
+      const toast = Object.prototype.hasOwnProperty.call(OCCULT_FAILURE_TOASTS, code) ? OCCULT_FAILURE_TOASTS[code] : 'Occult unavailable';
+      showToast(toast, occultToastLink(href));
     }
   } catch (_) {
     showToast('Occult unavailable', occultToastLink(href));
