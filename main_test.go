@@ -1929,6 +1929,15 @@ func TestParseOccultOrigin(t *testing.T) {
 		"https://a.example,https://b.example",
 		"https://*.example.ts.net",
 		"https://occult_example.ts.net",
+		"https://occult.example.ts.net:0",
+		"https://occult.example.ts.net:65536",
+		"http://127.0.0.1:0",
+		"http://localhost:99999",
+		"https://.example.ts.net",
+		"https://example.ts.net.",
+		"https://-example.ts.net",
+		"https://example.ts.net-",
+		"https://a..example.ts.net",
 	}
 	for _, in := range invalid {
 		if got, err := parseOccultOrigin(in); err == nil {

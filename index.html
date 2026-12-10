@@ -919,7 +919,7 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   font-family: var(--mono);
 }
 #toast.visible { opacity: 1; }
-#toast.has-action {
+#toast.visible.has-action {
   display: flex; align-items: center; gap: 12px;
   pointer-events: auto; padding-right: 8px; width: max-content; max-width: calc(100vw - 32px);
 }
@@ -3991,7 +3991,10 @@ function showToast(msg, action) {
   if (action) t.appendChild(action);
   t.classList.add('visible');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('visible'), action ? 7000 : 1500);
+  t._timer = setTimeout(() => {
+    t.classList.remove('visible', 'has-action');
+    t.querySelectorAll('a').forEach(a => a.remove());
+  }, action ? 7000 : 1500);
 }
 
 // --- Occult handoff for pull request links ---
@@ -4017,7 +4020,7 @@ async function handOffPrLink(anchor) {
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
     const res = await fetch(OCCULT_ORIGIN + '/api/handoff', {
-      method: 'POST', mode: 'cors', credentials: 'omit',
+      method: 'POST', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({url: href, label}),
       signal: controller.signal

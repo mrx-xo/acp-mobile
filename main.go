@@ -85,8 +85,23 @@ var occultOriginPattern = regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(:[0-9]{1,
 // second origin is refused, which is what prevents header injection.
 func parseOccultOrigin(raw string) (string, error) {
 	origin := strings.TrimSuffix(raw, "/")
-	if !occultOriginPattern.MatchString(origin) {
-		return "", fmt.Errorf("must be https://host[:port] (or http://127.0.0.1:port, http://localhost:port) with no path, query or userinfo")
+	bad := fmt.Errorf("must be https://host[:port] (or http://127.0.0.1:port, http://localhost:port) with no path, query or userinfo")
+	m := occultOriginPattern.FindStringSubmatch(origin)
+	if m == nil {
+		return "", bad
+	}
+	hostport := origin[strings.Index(origin, "://")+3:]
+	host, port := hostport, ""
+	if i := strings.LastIndex(hostport, ":"); i >= 0 {
+		host, port = hostport[:i], hostport[i+1:]
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", bad
+		}
+	}
+	if strings.ContainsAny(host[:1]+host[len(host)-1:], ".-") || strings.Contains(host, "..") {
+		return "", bad
 	}
 	return origin, nil
 }

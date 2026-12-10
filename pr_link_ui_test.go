@@ -222,9 +222,8 @@ func TestPRLinkHandoffToasts(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
-				return f.reply(0, "")
+				return f.reply(tc.status, tc.body)
 			})
-			fake.respond = fake.reply(tc.status, tc.body)
 			long := strings.Repeat("x", 200)
 			showPRLink(t, page, "[Pull request "+long+"](https://github.com/o/r/pull/12)")
 			page.eval(t, `document.cookie = 'sid=secret-cookie; path=/'; true`)
@@ -243,6 +242,9 @@ func TestPRLinkHandoffToasts(t *testing.T) {
 			}
 			if post.contentType != "application/json" {
 				t.Errorf("Content-Type = %q", post.contentType)
+			}
+			if ref := post.headers.Get("Referer"); ref != "" {
+				t.Errorf("Referer leaked to Occult: %q", ref)
 			}
 			if post.cookie != "" {
 				t.Errorf("cookies leaked to Occult: %q", post.cookie)
@@ -318,18 +320,17 @@ func TestPRLinkHandoffTimesOutAtTapBudget(t *testing.T) {
 }
 
 func TestPRLinkSecondTapWhileInFlightIsIgnored(t *testing.T) {
-	page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
-		return f.reply(200, `{}`)
-	})
 	gate := make(chan struct{})
-	fake.respond = func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-gate:
-		case <-r.Context().Done():
-			return
+	page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprint(w, `{"project":"p","number":12,"notified":1}`)
 		}
-		fmt.Fprint(w, `{"project":"p","number":12,"notified":1}`)
-	}
+	})
 	showPRLink(t, page, prLinkMarkdown)
 	clickLink(t, page, "a[data-pr-link]", 0)
 	deadline := time.Now().Add(3 * time.Second)
@@ -397,23 +398,38 @@ func TestShowToastDurationsAndAction(t *testing.T) {
 	page, _ := newPRLinkPage(t, func(string) (*fakeOccult, string) { return nil, "" })
 	delays := page.eval(t, `(() => {
 		const orig = window.setTimeout, out = [];
-		window.setTimeout = (f, d) => { out.push(d); return orig(f, d); };
+		let hide;
+		window.setTimeout = (f, d) => { out.push(d); hide = f; return orig(f, d); };
 		showToast('plain');
 		const a = document.createElement('a'); a.textContent = 'Open';
 		showToast('with action', a);
+		const t = document.getElementById('toast');
+		const before = {visible: t.classList.contains('visible'), pe: getComputedStyle(t).pointerEvents};
+		hide();
+		const after = {visible: t.classList.contains('visible'), pe: getComputedStyle(t).pointerEvents,
+			links: t.querySelectorAll('a').length, hasAction: t.classList.contains('has-action')};
 		showToast('plain again');
 		window.setTimeout = orig;
-		return {delays: out, links: document.querySelectorAll('#toast a').length};
+		return {delays: out, links: document.querySelectorAll('#toast a').length, before, after};
 	})()`).(map[string]interface{})
 	d := delays["delays"].([]interface{})
 	if len(d) != 3 || d[0] != float64(1500) || d[1].(float64) < 6000 || d[2] != float64(1500) {
 		t.Fatalf("toast durations = %v, want plain 1500 and action >= 6000", d)
+	}
+	before, after := delays["before"].(map[string]interface{}), delays["after"].(map[string]interface{})
+	if before["visible"] != true || before["pe"] != "auto" {
+		t.Fatalf("visible action toast = %v, want tappable", before)
+	}
+	if after["visible"] != false || after["pe"] != "none" || after["links"] != float64(0) || after["hasAction"] != false {
+		t.Fatalf("hidden action toast = %v, want inert with no link", after)
 	}
 	if delays["links"] != float64(0) {
 		t.Fatal("a later plain toast kept the previous action")
 	}
 }
 
+// The /echo endpoint stands in for /ws: the Content-Security-Policy treats
+// every same-origin WebSocket the same, whatever its path.
 // With connect-src 'self' <origin> in force, the app's own WebSocket must
 // still connect: default-src no longer governs it once connect-src exists.
 func TestCSPConnectSrcKeepsOwnWebSocketWorking(t *testing.T) {
