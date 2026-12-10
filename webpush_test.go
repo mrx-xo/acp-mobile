@@ -773,3 +773,15 @@ func TestDeliverInAppInjectsToEveryOpenSocket(t *testing.T) {
 		t.Fatalf("after unregister: reached %d, frames %v", n, got)
 	}
 }
+
+const cspWithoutOccult = "default-src 'self'; img-src 'self' data: blob:; script-src 'nonce-abc'; worker-src 'self'; manifest-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+
+func TestCSPConnectSrcOnlyWithOccultOrigin(t *testing.T) {
+	if got := cspHeaderFor("abc", ""); got != cspWithoutOccult {
+		t.Fatalf("CSP without an Occult origin changed:\n got %s\nwant %s", got, cspWithoutOccult)
+	}
+	want := cspWithoutOccult + "; connect-src 'self' https://occult.example.ts.net"
+	if got := cspHeaderFor("abc", "https://occult.example.ts.net"); got != want {
+		t.Fatalf("CSP with an Occult origin:\n got %s\nwant %s", got, want)
+	}
+}

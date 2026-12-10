@@ -57,7 +57,63 @@ var assetsFS embed.FS
 // navigator.serviceWorker.register('/sw.js') through a nonce-only
 // script-src (the worker fetch falls back to script-src otherwise).
 func cspHeader(nonce string) string {
-	return fmt.Sprintf("default-src 'self'; img-src 'self' data: blob:; script-src 'nonce-%s'; worker-src 'self'; manifest-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'", nonce)
+	return cspHeaderFor(nonce, occultOrigin)
+}
+
+// cspHeaderFor is cspHeader with the Occult origin made explicit.  An empty
+// origin leaves the policy exactly as it was.  With one, connect-src is
+// added: it replaces the default-src fallback for fetch, WebSocket and
+// EventSource, so 'self' is repeated to keep the app's own sockets working.
+func cspHeaderFor(nonce, origin string) string {
+	csp := fmt.Sprintf("default-src 'self'; img-src 'self' data: blob:; script-src 'nonce-%s'; worker-src 'self'; manifest-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'", nonce)
+	if origin != "" {
+		csp += "; connect-src 'self' " + origin
+	}
+	return csp
+}
+
+// occultOrigin is the web origin of the companion Occult app, read once at
+// startup from SYZYGY_OCCULT_ORIGIN.  Empty means the pull request handoff
+// is off.
+var occultOrigin string
+
+var occultOriginPattern = regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?|http://(127\.0\.0\.1|localhost):[0-9]{1,5})$`)
+
+// parseOccultOrigin validates an origin before it is written into a response
+// header and a script.  The pattern is deliberately narrow: anything with a
+// space, semicolon, quote, line break, path beyond one trailing slash, or a
+// second origin is refused, which is what prevents header injection.
+func parseOccultOrigin(raw string) (string, error) {
+	origin := strings.TrimSuffix(raw, "/")
+	if !occultOriginPattern.MatchString(origin) {
+		return "", fmt.Errorf("must be https://host[:port] (or http://127.0.0.1:port, http://localhost:port) with no path, query or userinfo")
+	}
+	return origin, nil
+}
+
+// initOccultOrigin reads SYZYGY_OCCULT_ORIGIN.  An invalid value disables
+// the feature and logs one line; it never stops the server.
+func initOccultOrigin() {
+	occultOrigin = ""
+	raw := os.Getenv("SYZYGY_OCCULT_ORIGIN")
+	if raw == "" {
+		return
+	}
+	origin, err := parseOccultOrigin(raw)
+	if err != nil {
+		log.Printf("SYZYGY_OCCULT_ORIGIN ignored, Occult handoff disabled: %v", err)
+		return
+	}
+	occultOrigin = origin
+}
+
+// renderIndexPage fills the server-side placeholders of index.html.  The
+// origin is JSON-encoded into a script string literal, never concatenated.
+func renderIndexPage(nonce, origin string) []byte {
+	encoded, _ := json.Marshal(origin)
+	page := bytes.Replace(indexHTML, []byte("__CSP_NONCE__"), []byte(nonce), 1)
+	page = bytes.Replace(page, []byte("__BUILD_ID__"), []byte(buildID), 1)
+	return bytes.Replace(page, []byte(`"__OCCULT_ORIGIN__"`), encoded, 1)
 }
 
 var validBufferName = regexp.MustCompile(`^[\w\s.\-@<>/()]+$`)
@@ -289,6 +345,7 @@ var testMode bool
 
 func main() {
 	appConfig = loadConfig()
+	initOccultOrigin()
 	fleet.self = localMachineID()
 	reloadFleet()
 	installFleetReload()
@@ -328,9 +385,7 @@ func main() {
 		w.Header().Set("Content-Security-Policy", cspHeader(nonce))
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		page := bytes.Replace(indexHTML, []byte("__CSP_NONCE__"), []byte(nonce), 1)
-		page = bytes.Replace(page, []byte("__BUILD_ID__"), []byte(buildID), 1)
-		w.Write(page)
+		w.Write(renderIndexPage(nonce, occultOrigin))
 	})
 
 	mux.Handle("/ws", &websocket.Server{

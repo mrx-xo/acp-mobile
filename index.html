@@ -919,6 +919,16 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   font-family: var(--mono);
 }
 #toast.visible { opacity: 1; }
+#toast.has-action {
+  display: flex; align-items: center; gap: 12px;
+  pointer-events: auto; padding-right: 8px; width: max-content; max-width: calc(100vw - 32px);
+}
+#toast .toast-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 36px; border-radius: 18px;
+  color: var(--orange); background: var(--bg1);
+  font-size: 20px; text-decoration: none;
+}
 
 /* Thinking indicator */
 
@@ -2352,6 +2362,11 @@ const basePath = location.pathname.replace(/\/$/, '');
 // When the server reports a different build, pull fresh code.
 const BUILD_ID = '__BUILD_ID__';
 
+// Web origin of the Occult companion app; '' keeps pull request links as
+// plain links.  The server replaces the quoted placeholder with a
+// JSON-encoded string; a page served without that (tests) stays off.
+const OCCULT_ORIGIN = (o => /^https?:\/\/[^\s]+$/.test(o) ? o : '')("__OCCULT_ORIGIN__");
+
 let ws, nextId = 100, sessionId = null;
 let currentAgentMsg = null;
 let currentUserMsg = null;
@@ -2883,7 +2898,9 @@ function renderMarkdown(text) {
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
     if (/^https?:\/\//i.test(url)) {
       var safeUrl = url.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-      return '<a href="' + safeUrl + '" target="_blank" rel="noopener">' + text + '</a>';
+      // Pull request links are marked for the Occult handoff (see below).
+      var prLink = OCCULT_ORIGIN && /^https:\/\/[^\/]+\/[^\/]+\/[^\/]+\/pulls?\/\d+/.test(safeUrl) ? ' data-pr-link' : '';
+      return '<a href="' + safeUrl + '" target="_blank" rel="noopener"' + prLink + '>' + text + '</a>';
     }
     return text + ' (' + url + ')';
   });
@@ -3960,7 +3977,9 @@ document.addEventListener('click', (e) => {
   }
 });
 
-function showToast(msg) {
+// action is an optional element (a tappable link) shown beside the message;
+// a toast with one stays long enough to tap.
+function showToast(msg, action) {
   let t = document.getElementById('toast');
   if (!t) {
     t = document.createElement('div');
@@ -3968,10 +3987,68 @@ function showToast(msg) {
     document.body.appendChild(t);
   }
   t.textContent = msg;
+  t.classList.toggle('has-action', !!action);
+  if (action) t.appendChild(action);
   t.classList.add('visible');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('visible'), 1500);
+  t._timer = setTimeout(() => t.classList.remove('visible'), action ? 7000 : 1500);
 }
+
+// --- Occult handoff for pull request links ---
+
+let occultHandoffBusy = false;
+
+function occultToastLink(href) {
+  const a = document.createElement('a');
+  a.className = 'toast-action';
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = '\u2197';
+  a.title = 'Open pull request';
+  a.setAttribute('aria-label', 'Open pull request');
+  return a;
+}
+
+async function handOffPrLink(anchor) {
+  const href = anchor.href;
+  const label = Array.from(anchor.textContent).slice(0, 120).join('');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(OCCULT_ORIGIN + '/api/handoff', {
+      method: 'POST', mode: 'cors', credentials: 'omit',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: href, label}),
+      signal: controller.signal
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && Number.isFinite(body.notified)) {
+      showToast(body.notified > 0 ? 'Sent to Occult' : 'Sent. Open Occult to view');
+    } else if (res.status === 404 && body && body.error === 'pr_project_not_registered') {
+      showToast('Not an Occult project', occultToastLink(href));
+    } else {
+      showToast('Occult unavailable', occultToastLink(href));
+    }
+  } catch (_) {
+    showToast('Occult unavailable', occultToastLink(href));
+  } finally {
+    clearTimeout(timer);
+    occultHandoffBusy = false;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (!OCCULT_ORIGIN || e.defaultPrevented || e.button !== 0 ||
+      e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const target = e.target instanceof Element ? e.target : e.target.parentElement;
+  const anchor = target && target.closest('a[data-pr-link]');
+  if (!anchor) return;
+  e.preventDefault();
+  if (occultHandoffBusy) return;
+  occultHandoffBusy = true;
+  handOffPrLink(anchor);
+});
 
 function toolCopyText(el) {
   const name = el.querySelector('.tool-name');

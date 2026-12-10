@@ -1890,3 +1890,60 @@ func TestHandleMermaidConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestParseOccultOrigin(t *testing.T) {
+	valid := map[string]string{
+		"https://occult.example.ts.net":      "https://occult.example.ts.net",
+		"https://occult.example.ts.net/":     "https://occult.example.ts.net",
+		"https://occult.example.ts.net:8443": "https://occult.example.ts.net:8443",
+		"http://127.0.0.1:18200":             "http://127.0.0.1:18200",
+		"http://localhost:3000/":             "http://localhost:3000",
+		"https://my-host.local":              "https://my-host.local",
+	}
+	for in, want := range valid {
+		got, err := parseOccultOrigin(in)
+		if err != nil || got != want {
+			t.Errorf("parseOccultOrigin(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	invalid := []string{
+		"",
+		"http://occult.example.ts.net",
+		"http://127.0.0.1",
+		"http://10.0.0.5:8080",
+		"ftp://occult.example.ts.net",
+		"https://occult.example.ts.net//",
+		"https://occult.example.ts.net/path",
+		"https://occult.example.ts.net?x=1",
+		"https://occult.example.ts.net#frag",
+		"https://user:pw@occult.example.ts.net",
+		"https://occult .example.ts.net",
+		"https://occult.example.ts.net ",
+		"https://occult.example.ts.net; script-src *",
+		"https://occult.example.ts.net;",
+		"https://occult.example.ts.net'",
+		"https://occult.example.ts.net\"",
+		"https://occult.example.ts.net\r\nSet-Cookie: a=b",
+		"https://occult.example.ts.net\n",
+		"https://a.example https://b.example",
+		"https://a.example,https://b.example",
+		"https://*.example.ts.net",
+		"https://occult_example.ts.net",
+	}
+	for _, in := range invalid {
+		if got, err := parseOccultOrigin(in); err == nil {
+			t.Errorf("parseOccultOrigin(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+func TestRenderIndexPageEncodesOccultOrigin(t *testing.T) {
+	page := string(renderIndexPage("n0nce", "https://occult.example.ts.net"))
+	if !strings.Contains(page, `"https://occult.example.ts.net"`) || strings.Contains(page, "__OCCULT_ORIGIN__") {
+		t.Fatal("page does not carry the JSON-encoded Occult origin")
+	}
+	off := string(renderIndexPage("n0nce", ""))
+	if strings.Contains(off, "__OCCULT_ORIGIN__") || strings.Contains(off, "occult.example") {
+		t.Fatal("page without an origin still has the placeholder or an origin")
+	}
+}
