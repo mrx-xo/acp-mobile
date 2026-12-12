@@ -173,6 +173,7 @@ Deploy the matching Occult file-handoff build as well as this companion build;
 existing PR handoff origin/CORS/push configuration is reused. Privately deployed
 on 2026-12-12 as release `257299ed465ae9db6cafcae1b325db21e64070e7`, preserving
 the embedded reader and targeting production Occult. A real file handoff was
-accepted; notification subscription and physical iPhone tap acceptance remain.
+accepted; Marcos confirmed the installed-app file-link flow on his iPhone on
+2026-12-12.
 The Occult README owns setup, read-root
-permissions, troubleshooting and remaining physical-phone acceptance.
+permissions, troubleshooting and completed physical-phone acceptance.
