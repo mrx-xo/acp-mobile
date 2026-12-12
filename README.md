@@ -158,3 +158,18 @@ Don't use `pkill -f acp-mobile` — on macOS, `-f` can match unrelated processes
 
 - Go 1.21+
 - One or more [acp-multiplex](https://github.com/ElleNajt/acp-multiplex) proxies running
+
+## File links to installed Occult
+
+The `feat/file-handoff` change extends the optional PR companion handoff.
+With an Occult origin configured, Markdown links to local files retain their
+labels and become tappable. A tap queues the file in Occult and requests its
+notification; tap the banner to open the installed app. Without notifications,
+open Occult manually within the handoff expiry window. Relative links capture
+the chat directory, and remote-machine file links are explicitly refused.
+Code examples stay inert. No browser fallback is offered for file failures.
+
+Deploy the matching Occult file-handoff build as well as this companion build;
+existing PR handoff origin/CORS/push configuration is reused. This branch is
+built for review, not yet deployed. The Occult README owns setup, read-root
+permissions, troubleshooting and remaining physical-phone acceptance.
