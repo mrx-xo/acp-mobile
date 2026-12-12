@@ -114,7 +114,7 @@ func newPRLinkPage(t *testing.T, occultFor func(pageOrigin string) (*fakeOccult,
 	})
 	mux.HandleFunc("/assets/", handleAsset)
 	mux.Handle("/fonts/", http.FileServerFS(fontsFS))
-	mux.HandleFunc("/api/sessions", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"sessions":[]}`) })
+	mux.HandleFunc("/api/sessions", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"machine":"local","sessions":[]}`) })
 	mux.Handle("/echo", websocket.Handler(func(ws *websocket.Conn) { _, _ = io.Copy(ws, ws) }))
 	server := httptest.NewUnstartedServer(mux)
 	pageOrigin := "http://" + server.Listener.Addr().String()
@@ -531,5 +531,59 @@ func TestCSPConnectSrcKeepsOwnWebSocketWorking(t *testing.T) {
 	blocked := page.eval(t, `fetch('http://127.0.0.2:9/api/handoff', {mode:'no-cors'}).then(() => 'allowed', () => 'blocked')`)
 	if blocked != "blocked" {
 		t.Fatalf("an unlisted origin was reachable: %v", blocked)
+	}
+}
+
+// Closest: TestPRLinkHandoffToasts. File links carry filesystem context and
+// must never offer a web fallback or reinterpret another machine's paths.
+func TestFileLinkHandoff(t *testing.T) {
+	page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
+		return f.reply(200, `{"accepted":true,"notified":1}`)
+	})
+	page.eval(t, `projectCwd='/work/project'; HUB_MACHINE='local'; currentSockMachine=''; true`)
+	showPRLink(t, page, `[Production design](/work/project/docs/design.md:12)`)
+	if page.eval(t, `document.querySelector('a[data-file-link]')?.textContent`) != "Production design" {
+		t.Fatal("file link label lost or not clickable")
+	}
+	// Switching chats after rendering must not change the source context.
+	page.eval(t, `projectCwd='/different'; currentSockMachine='other'; true`)
+	clickLink(t, page, "a[data-file-link]", 0)
+	waitToast(t, page, "Sent to Occult")
+	if fake.postCount() != 1 {
+		t.Fatal("file not sent once")
+	}
+	got := fake.posts[0].body
+	if got["path"] != "/work/project/docs/design.md" || got["cwd"] != "/work/project" || got["machine"] != "" {
+		t.Fatalf("wrong context: %v", got)
+	}
+	page.eval(t, `HUB_MACHINE=''; currentSockMachine='other'; true`)
+	showPRLink(t, page, `[Remote file](/work/project/docs/design.md)`)
+	clickLink(t, page, "a[data-file-link]", 0)
+	waitToast(t, page, "This file is on another machine")
+	if fake.postCount() != 1 {
+		t.Fatal("remote path sent to local Occult")
+	}
+}
+
+func TestFileLinkMarkupAndFailures(t *testing.T) {
+	page, fake := withOccult(t, func(f *fakeOccult) func(http.ResponseWriter, *http.Request) {
+		return f.reply(404, occultError("not_found"))
+	})
+	page.eval(t, `projectCwd='/work/project'; true`)
+	for _, md := range []string{"`[example](/work/example.md)`", "```text\n[example](/work/example.md)\n```", "[bad](javascript:alert)", "[bad](//host/file.md)"} {
+		got := page.eval(t, fmt.Sprintf(`renderMarkdown(%q).includes('data-file-link')`, md))
+		if got != false {
+			t.Errorf("unsafe or code destination made clickable: %s", md)
+		}
+	}
+	showPRLink(t, page, "[`Plan`](docs/plan%20%26%20notes.md)")
+ if page.eval(t, `document.querySelector('a[data-file-link]')?.textContent`) != "Plan" {t.Fatal("inline-code link label was broken")}
+	clickLink(t, page, "a[data-file-link]", 0)
+	waitToast(t, page, "File not found")
+	if fake.posts[0].body["path"] != "docs/plan & notes.md" {
+		t.Fatalf("encoded path changed: %v", fake.posts[0].body)
+	}
+	if page.eval(t, `document.querySelector('#toast a')!==null`) == true {
+		t.Fatal("file error offered a broken browser fallback")
 	}
 }

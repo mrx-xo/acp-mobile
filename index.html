@@ -1215,7 +1215,8 @@ input, textarea, #fbv-content, .msg, .msg *,
    the clone stay inert (no navigating out of the reader). */
 #reader-body .msg a, #reader-body .msg button { pointer-events: none; }
 #reader-body .msg button.code-copy,
-#reader-body .msg button.ref-pill { pointer-events: auto; }
+#reader-body .msg button.ref-pill,
+#reader-body .msg a[data-file-link] { pointer-events: auto; }
 /* Chat children pin their own px sizes (.text 14px, code 13px, h1-h3
    16/15/14...) which override the bubble's size — inside the reader,
    re-scale them relative to --reader-fs so A−/A+ moves everything. */
@@ -2895,12 +2896,21 @@ function renderMarkdown(text) {
   html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
 
   // Links (only allow http/https, escape quotes to prevent attribute injection)
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
+  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, text, url, offset, source) => {
+    // Ignore examples inside code, while retaining code spans in link labels.
+    if (source.lastIndexOf('<code>', offset) > source.lastIndexOf('</code>', offset)) return match;
     if (/^https?:\/\//i.test(url)) {
       var safeUrl = url.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       // Pull request links are marked for the Occult handoff (see below).
       var prLink = OCCULT_ORIGIN && isOccultPrLink(url) ? ' data-pr-link' : '';
       return '<a href="' + safeUrl + '" target="_blank" rel="noopener"' + prLink + '>' + text + '</a>';
+    }
+    if (typeof OCCULT_ORIGIN !== 'undefined' && OCCULT_ORIGIN) {
+      const path = occultFilePath(unescHtml(url));
+      if (path) {
+        const payload = encodeCodeSource(JSON.stringify({path, cwd: projectCwd || '', machine: currentSockMachine || ''}));
+        return '<a href="#" data-file-link="' + payload + '" title="Open in Occult">' + text + '</a>';
+      }
     }
     return text + ' (' + url + ')';
   });
@@ -3997,6 +4007,18 @@ function showToast(msg, action) {
   }, action ? 7000 : 1500);
 }
 
+// Markdown destinations only: schemes, fragments and protocol-relative URLs
+// stay outside file handoff. Strip a source line suffix for whole-file reading.
+function occultFilePath(destination) {
+  let path = destination;
+  if (path.startsWith('<') && path.endsWith('>')) path = path.slice(1, -1);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//') || path.startsWith('#')) return '';
+  try { path = decodeURIComponent(path); } catch (_) { return ''; }
+  path = path.replace(/(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:-L?[0-9]+)?)$/, '');
+  if (!path || /[\x00-\x1f\x7f<>"\\]/.test(path) || path.startsWith('//') || path.includes(':')) return '';
+  return /^(?:\/|~\/|\.\.?\/)/.test(path) || /^[^?#]+\.[a-z0-9]+$/i.test(path) ? path : '';
+}
+
 // --- Occult handoff for pull request links ---
 
 // isOccultPrLink mirrors Occult's link rule (prlink.Parse in Occult's
@@ -4020,7 +4042,14 @@ function isOccultPrLink(url) {
 // written by writeError in Occult's internal/server/server.go).
 const OCCULT_FAILURE_TOASTS = {
   pr_project_not_registered: 'Not an Occult project',
-  pr_not_found: 'Pull request not found'
+  pr_not_found: 'Pull request not found',
+  not_found: 'File not found',
+  forbidden: 'File is outside Occult folders',
+  invalid_path: 'File path is unavailable',
+  remote_file_unsupported: 'This file is on another machine',
+  too_large: 'File is too large for Occult',
+  binary: 'Occult cannot read this file',
+  not_regular: 'This link is not a file'
 };
 
 let occultHandoffBusy = false;
@@ -4037,8 +4066,17 @@ function occultToastLink(href) {
   return a;
 }
 
+function occultFilePayload(anchor) {
+  try {
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(anchor.dataset.fileLink), c => c.charCodeAt(0))));
+  } catch (_) { return null; }
+}
+
 async function handOffPrLink(anchor) {
   const href = anchor.href;
+  const file = anchor.hasAttribute('data-file-link') ? occultFilePayload(anchor) : null;
+  if (file) file.machine = ''; // The click handler verified this file belongs to the hub.
+  const fallback = () => file ? undefined : occultToastLink(href);
   const label = Array.from(anchor.textContent).slice(0, 120).join('');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
@@ -4046,7 +4084,7 @@ async function handOffPrLink(anchor) {
     const res = await fetch(OCCULT_ORIGIN + '/api/handoff', {
       method: 'POST', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({url: href, label}),
+      body: JSON.stringify(file ? {...file, label} : {url: href, label}),
       signal: controller.signal
     });
     const body = await res.json().catch(() => null);
@@ -4055,10 +4093,10 @@ async function handOffPrLink(anchor) {
     } else {
       const code = body && body.error && typeof body.error.code === 'string' ? body.error.code : '';
       const toast = Object.prototype.hasOwnProperty.call(OCCULT_FAILURE_TOASTS, code) ? OCCULT_FAILURE_TOASTS[code] : 'Occult unavailable';
-      showToast(toast, occultToastLink(href));
+      showToast(toast, fallback());
     }
   } catch (_) {
-    showToast('Occult unavailable', occultToastLink(href));
+    showToast('Occult unavailable', fallback());
   } finally {
     clearTimeout(timer);
     occultHandoffBusy = false;
@@ -4069,10 +4107,18 @@ document.addEventListener('click', (e) => {
   if (!OCCULT_ORIGIN || e.defaultPrevented || e.button !== 0 ||
       e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const target = e.target instanceof Element ? e.target : e.target.parentElement;
-  const anchor = target && target.closest('a[data-pr-link]');
+  const anchor = target && target.closest('a[data-pr-link], a[data-file-link]');
   if (!anchor) return;
   e.preventDefault();
-  if (occultHandoffBusy) return;
+  if (anchor.hasAttribute('data-file-link')) {
+    const file = occultFilePayload(anchor);
+    if (!file) { showToast('File path is unavailable'); return; }
+    if (file.machine && (!HUB_MACHINE || !sameMachine(file.machine, ''))) {
+      showToast('This file is on another machine'); return;
+    }
+  }
+  if (occultHandoffBusy) { showToast('Still sending to Occult…'); return; }
+  showToast('Sending to Occult…');
   occultHandoffBusy = true;
   handOffPrLink(anchor);
 });
