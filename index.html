@@ -844,6 +844,29 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   overflow-y: auto; line-height: 16px; overflow-wrap: anywhere;
   user-select: text; -webkit-user-select: text;
 }
+/* Tool values retain their full text; the card scrolls instead of truncating. */
+.msg.tool .tool-body { padding: 10px; font-size: 13px; line-height: 1.5; max-height: min(65vh, 640px); white-space: normal; }
+.tool-section + .tool-section, .tool-details + .tool-section, .tool-section + .tool-details { margin-top: 16px; }
+.tool-section .code-header { padding: 0; background: none; border: 0; min-height: 44px; }
+.tool-section .code-copy { width: 44px; height: 44px; color: var(--fg-dim); }
+.tool-details { white-space: pre-wrap; }
+.tool-section-label { color: var(--fg); font-weight: 600; }
+.tool-fields { margin: 0; }
+.tool-field { margin-top: 10px; min-width: 0; }
+.tool-field:first-child { margin-top: 0; }
+.tool-field > dt { color: var(--yellow); overflow-wrap: anywhere; }
+.tool-field > dd { margin: 2px 0 0 12px; min-width: 0; }
+.tool-code { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.tool-code code { font: inherit; }
+.tool-literal { color: var(--blue); }
+.tool-code .tok-kw { color: var(--purple); }
+.tool-code .tok-fn { color: var(--yellow); }
+.tool-code .tok-str { color: var(--green); }
+.tool-code .tok-lit { color: var(--blue); }
+.tool-code .tok-cm { color: var(--fg-dim); font-style: italic; }
+.tool-code.tool-removed { color: var(--red); }
+.tool-code.tool-added { color: var(--green); }
+.tool-exit { margin-top: 12px; }
 .msg.tool .tool-exit, .msg.tool .tool-empty { color: var(--fg-dim); }
 .msg.tool .tool-separator {
   border: none; border-top: 1px solid var(--bg2); margin: 8px 0;
@@ -3585,7 +3608,7 @@ function mergeToolUpdate(state, update) {
   const next = state || {
     id: '', kind: 'other', providerName: '', title: '?', status: '',
     rawInput: null, rawOutput: null, content: null, locations: null,
-    outputText: '', outputIsSnapshot: false, terminalExit: null
+    outputText: '', outputParts: null, outputSource: null, outputIsSnapshot: false, terminalExit: null
   };
   if (update.toolCallId) next.id = update.toolCallId;
   if (update.kind || !state) next.kind = toolKind(update);
@@ -3601,10 +3624,14 @@ function mergeToolUpdate(state, update) {
   if (meta.terminal_info && meta.terminal_info.cwd) next.terminalCwd = meta.terminal_info.cwd;
   if (meta.terminal_output && typeof meta.terminal_output.data === 'string') {
     next.outputText += meta.terminal_output.data;
+    next.outputParts = null;
+    next.outputSource = null;
   }
   if (meta.terminal_exit) next.terminalExit = meta.terminal_exit;
+  else if (toolExitMetadata(update.rawOutput)) next.terminalExit = update.rawOutput;
 
-  const output = toolOutputText(update);
+  const snapshot = toolOutputSnapshot(update);
+  const output = snapshot.text;
   if (update.content !== undefined) {
     // Initial content describes the operation (notably ACP diff blocks).
     // Update content is normally the result and belongs after that input.
@@ -3612,6 +3639,8 @@ function mergeToolUpdate(state, update) {
   }
   if (output && (update.sessionUpdate === 'tool_call_update' || update.rawOutput !== undefined)) {
     next.outputText = output;
+    next.outputParts = snapshot.parts;
+    next.outputSource = snapshot.source;
     next.outputIsSnapshot = true;
   }
   return next;
@@ -3637,7 +3666,7 @@ function toolContentHtml(content) {
     if (!block || typeof block !== 'object') continue;
     if (block.type === 'diff') {
       const path = block.path
-        ? '<div class="tool-path">' + escHtml(shortPath(block.path)) + '</div>'
+        ? '<div class="tool-path">' + escHtml(block.path) + '</div>'
         : '';
       rendered.push(path + renderDiff(block.oldText || '', block.newText || ''));
       continue;
@@ -3656,43 +3685,77 @@ function toolContentHtml(content) {
   return rendered.join('<hr class="tool-separator">');
 }
 
-function legacyToolBodyHtml(tool) {
-  const params = tool.rawInput && typeof tool.rawInput === 'object' ? tool.rawInput : null;
-  if (!params) return '';
-  if (params.old_string !== undefined || params.new_string !== undefined) {
-    return renderDiff(params.old_string || '', params.new_string || '');
+// JSON parsing is only a presentation aid. Refuse conversions that would
+// lose duplicate keys, round numbers, or otherwise change serialized tokens.
+function parsedToolJSON(text) {
+  if (typeof text !== 'string' || !/^\s*[\[{]/.test(text)) return text;
+  try {
+    const value = JSON.parse(text);
+    const tokens = source => source.replace(/"(?:\\.|[^"\\])*"|\s+/g,
+      token => token[0] === '"' ? JSON.stringify(JSON.parse(token)) : '');
+    return tokens(text) === tokens(JSON.stringify(value)) ? value : text;
+  } catch (_) { return text; }
+}
+
+function toolValueHtml(value, key = '', context = {}, depth = 0) {
+  if (value !== null && typeof value === 'object' && depth < 8) {
+    const entries = Object.entries(value);
+    const array = Array.isArray(value);
+    if (!entries.length) return '<span class="tool-literal">' + (array ? '[]' : '{}') + '</span>';
+    const childContext = {...context,
+      path: value.file_path || value.path || context.path,
+      language: value.language || context.language};
+    return '<dl class="tool-fields">' + entries.map(([name, child]) =>
+      '<div class="tool-field"><dt>' + escHtml(array ? '[' + name + ']' : name) + '</dt><dd>' +
+      toolValueHtml(child, name, childContext, depth + 1) + '</dd></div>').join('') + '</dl>';
   }
-  if (params.plan) return '<div class="md">' + renderMarkdown(params.plan) + '</div>';
-  if (tool.providerName === 'Write' && params.content) {
-    const preview = params.content.length > 2000
-      ? params.content.slice(0, 2000) + '\n... (truncated)'
-      : params.content;
-    return escHtml(preview);
+  if (typeof value !== 'string') {
+    const source = JSON.stringify(value, null, 2);
+    if (value === null || typeof value !== 'object') return '<span class="tool-literal">' + escHtml(source) + '</span>';
+    return '<pre class="tool-code"><code>' + highlightCode(escHtml(source), 'json') + '</code></pre>';
   }
-  const parts = [];
-  if (params.command) parts.push('$ ' + params.command);
-  for (const [k, v] of Object.entries(params)) {
-    if (k === 'file_path' || k === 'path' || k === 'command' ||
-        k === 'description' || k === 'cwd') continue;
-    const s = typeof v === 'string' ? v : JSON.stringify(v);
-    parts.push(k + ': ' + s);
-  }
-  return parts.length ? escHtml(parts.join('\n')) : '';
+  if (value === '') return '<span class="tool-literal">""</span>';
+  if (key === 'plan') return '<div class="md">' + renderMarkdown(value) + '</div>';
+  const aliases = {javascript:'js',typescript:'ts',python:'py',bash:'sh',shell:'sh',zsh:'sh'};
+  let language = /^(command|cmd)$/.test(key) ? 'sh'
+    : /^(code|script|content|old_string|new_string)$/.test(key)
+      ? aliases[context.language] || context.language || (context.path ? diffLanguage(context.path) : key === 'code' ? 'js' : 'text')
+      : 'text';
+  if (!['js', 'ts', 'py', 'sh', 'go', 'elisp', 'html', 'css', 'json', 'md', 'text'].includes(language)) language = 'text';
+  const change = key === 'old_string' ? ' tool-removed' : key === 'new_string' ? ' tool-added' : '';
+  return '<pre class="tool-code' + change + '"><code>' + highlightCode(escHtml(value), language) + '</code></pre>';
+}
+
+function toolSectionHtml(label, className, html, source) {
+  return '<section class="code-block tool-section ' + className + '" data-code="' + encodeCodeSource(source) + '">' +
+    '<div class="code-header"><span class="tool-section-label">' + label + '</span>' +
+    '<button class="code-copy" type="button" aria-label="Copy ' + label.toLowerCase() + '" title="Copy ' + label.toLowerCase() + '">' +
+    '<svg class="code-copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/>' +
+    '<path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>' +
+    '<svg class="code-copy-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>' +
+    '<div class="tool-section-body">' + html + '</div></section>';
 }
 
 function toolBodyHtml(tool) {
-  let body = toolContentHtml(tool.content) || legacyToolBodyHtml(tool);
+  const sections = [];
+  if (tool.rawInput !== null && tool.rawInput !== undefined) {
+    const source = typeof tool.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool.rawInput, null, 2);
+    sections.push(toolSectionHtml('Input', 'tool-input', toolValueHtml(parsedToolJSON(tool.rawInput)), source));
+  }
+  const details = toolContentHtml(tool.content);
+  if (details) sections.push('<section class="tool-details"><div class="tool-section-label">Details</div>' + details + '</section>');
   if (tool.outputText) {
-    if (body) body += '<hr class="tool-separator">';
-    body += escHtml(tool.outputText);
+    const parts = tool.outputParts || [tool.outputText];
+    const output = parts.map(value => toolValueHtml(parsedToolJSON(value))).join('\n');
+    sections.push(toolSectionHtml('Output', 'tool-output', output, tool.outputSource ?? tool.outputText));
   }
   if (tool.terminalExit) {
     const exit = tool.terminalExit;
     const status = exit.signal ? 'Signal: ' + exit.signal
       : exit.exit_code != null ? 'Exit code: ' + exit.exit_code : 'Process finished';
-    body += '<div class="tool-exit">' + escHtml(status) + '</div>';
+    sections.push('<div class="tool-exit">' + escHtml(status) + '</div>');
   }
-  return body || '<span class="tool-empty">' +
+  return sections.join('') || '<span class="tool-empty">' +
     (tool.status === 'completed' || tool.status === 'failed' ? 'No output.' : 'Waiting for output…') + '</span>';
 }
 
@@ -4034,6 +4097,8 @@ document.addEventListener('click', (e) => {
     // textContent fallback keeps old pinned HTML copying something.
     const source = decodeCodeSource(block) || (code && code.textContent);
     if (!source) return;
+    if (!copy.dataset.copyLabel) copy.dataset.copyLabel = copy.getAttribute('aria-label');
+    const copyLabel = copy.dataset.copyLabel;
     Promise.resolve(copyText(source)).then((ok) => {
       if (!ok) return;
       copy.classList.add('copied');
@@ -4041,7 +4106,7 @@ document.addEventListener('click', (e) => {
       clearTimeout(copy._resetTimer);
       copy._resetTimer = setTimeout(() => {
         copy.classList.remove('copied');
-        copy.setAttribute('aria-label', 'Copy code');
+        copy.setAttribute('aria-label', copyLabel);
       }, 900);
     });
     return;
@@ -4200,7 +4265,16 @@ function toolCopyText(el) {
   let parts = [];
   if (name) parts.push(name.textContent);
   if (path) parts.push(path.textContent);
-  if (body && body.textContent.trim()) parts.push(body.textContent.trim());
+  if (body) {
+    const sections = body.querySelectorAll('.tool-section, .tool-details, .tool-exit');
+    if (sections.length) {
+      for (const section of sections) {
+        const source = decodeCodeSource(section);
+        const label = section.querySelector('.tool-section-label');
+        parts.push(source !== null ? (label ? label.textContent + '\n' : '') + source : section.textContent);
+      }
+    } else if (body.textContent.trim()) parts.push(body.textContent.trim());
+  }
   return parts.join('\n');
 }
 
@@ -4510,7 +4584,10 @@ function reconcileEarlierTools(turns) {
     if (newer.title === '?') newer.title = earlier.title;
     if (newer.kind === 'other') newer.kind = earlier.kind;
     if (!newer.outputIsSnapshot) {
+      const hasLaterOutput = newer.outputText !== '';
       newer.outputText = earlier.outputText + newer.outputText;
+      newer.outputParts = hasLaterOutput ? null : earlier.outputParts;
+      newer.outputSource = hasLaterOutput ? null : earlier.outputSource;
       newer.outputIsSnapshot = earlier.outputIsSnapshot;
     }
     if (el) renderToolCard(el);
@@ -4813,53 +4890,95 @@ async function redial() {
 
 // --- Socket: end ---
 
+function toolExitMetadata(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const keys = Object.keys(raw);
+  return keys.length > 0 && keys.every(key => key === 'exit_code' || key === 'signal');
+}
+
+function toolResultBlockParts(block) {
+  if (!block || typeof block !== 'object') return [block];
+  if (typeof block.text === 'string') {
+    const {text, ...details} = block;
+    if (details.type === 'text') delete details.type;
+    return Object.keys(details).length ? [text, details] : [text];
+  }
+  if (typeof block.resource?.text === 'string') {
+    const {text, ...resource} = block.resource;
+    const details = {...block, resource};
+    if (details.type === 'resource') delete details.type;
+    return [text, details];
+  }
+  return [block];
+}
+
+function toolRawOutputParts(raw) {
+  if (raw == null || toolExitMetadata(raw)) return [];
+  if (Array.isArray(raw)) return raw.length ? raw.flatMap(toolResultBlockParts) : [raw];
+  if (typeof raw !== 'object') return [raw];
+  for (const key of ['formatted_output', 'output', 'text']) {
+    if (raw[key] !== undefined && raw[key] !== null) {
+      const {[key]: value, ...details} = raw;
+      return Object.keys(details).length ? [value, details] : [value];
+    }
+  }
+  if (raw.result !== undefined || raw.error !== undefined) {
+    const {result, error, ...envelope} = raw;
+    const parts = [];
+    if (result != null) {
+      if (Array.isArray(result.content) && result.content.length) {
+        parts.push(...result.content.flatMap(toolResultBlockParts));
+        const {content: _, ...details} = result;
+        if (Object.keys(details).length) parts.push(details);
+      } else {
+        parts.push(result);
+      }
+    }
+    if (error != null) parts.push(error);
+    if (Object.keys(envelope).length) parts.push(envelope);
+    if (parts.length) return parts;
+  }
+  return [raw];
+}
+
+function toolContentOutputParts(content, includeOther) {
+  const parts = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const inner = block?.content || block;
+      if (typeof inner?.text === 'string' || typeof inner?.resource?.text === 'string') {
+        parts.push(...toolResultBlockParts(inner));
+      } else if (includeOther && block != null) {
+        parts.push(block);
+      }
+    }
+  } else if (typeof content === 'string') {
+    parts.push(content);
+  } else if (typeof content?.text === 'string') {
+    parts.push(content.text);
+  }
+  return parts;
+}
+
+function toolOutputSnapshot(update) {
+  const serialize = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  const parts = toolRawOutputParts(update.rawOutput);
+  const rawTexts = new Set(parts.map(serialize));
+  // ACP may provide additional readable content alongside the raw result.
+  // Suppress only its copies of raw values, never distinct content blocks.
+  const extra = toolContentOutputParts(update.content, parts.length > 0).filter(part => !rawTexts.has(serialize(part)));
+  parts.push(...extra);
+  const text = parts.map(serialize).join('\n');
+  let source = text;
+  if (update.rawOutput != null && !toolExitMetadata(update.rawOutput)) {
+    source = extra.length ? JSON.stringify({rawOutput: update.rawOutput, content: update.content}, null, 2)
+      : serialize(update.rawOutput);
+  }
+  return {parts, text, source};
+}
+
 function toolOutputText(update) {
-  if (update.rawOutput) {
-    if (Array.isArray(update.rawOutput)) {
-      return update.rawOutput.map(c => (c && c.text) || '').filter(Boolean).join('\n');
-    }
-    if (typeof update.rawOutput === 'string') return update.rawOutput;
-    if (typeof update.rawOutput === 'object') {
-      for (const key of ['formatted_output', 'output', 'text']) {
-        const value = update.rawOutput[key];
-        if (typeof value === 'string' && value) return value;
-        if (value && typeof value === 'object') {
-          try { return JSON.stringify(value, null, 2); } catch (_) { /* continue */ }
-        }
-      }
-      if (update.rawOutput.result !== undefined || update.rawOutput.error !== undefined) {
-        const {result, error} = update.rawOutput;
-        const parts = [];
-        if (result != null) {
-          // MCP wraps readable blocks in result.content. Keep unknown payloads
-          // inspectable rather than silently dropping them.
-          const content = result.content;
-          const readable = Array.isArray(content) && content.every(c =>
-            c && (typeof c.text === 'string' || typeof c.resource?.text === 'string'));
-          if (readable && content.length) {
-            parts.push(content.map(c => c.text ?? c.resource.text).join('\n'));
-            const {content: _, ...details} = result;
-            if (Object.keys(details).length) parts.push(JSON.stringify(details, null, 2));
-          } else {
-            parts.push(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
-          }
-        }
-        if (error != null) parts.push(typeof error === 'string' ? error : JSON.stringify(error, null, 2));
-        if (parts.length) return parts.join('\n');
-      }
-    }
-  }
-  if (Array.isArray(update.content)) {
-    const texts = [];
-    for (const c of update.content) {
-      const inner = c.content || c;
-      if (inner.text) texts.push(inner.text);
-    }
-    if (texts.length) return texts.join('\n');
-  }
-  if (typeof update.content === 'string') return update.content;
-  if (update.content && update.content.text) return update.content.text;
-  return '';
+  return toolOutputSnapshot(update).text;
 }
 
 function renderTurnBatch(turns, prepend) {

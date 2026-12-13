@@ -34,12 +34,20 @@ without collapsing the card. Terminal streams include the command, accumulated
 output and exit status. MCP text results are shown directly; unknown structured
 results remain available as JSON.
 
+Expanded cards show complete Input and Output sections with source-copy buttons.
+Nested objects and arrays use labeled fields; multiline values keep real line
+breaks, and recognized code uses syntax colors. File writes have no preview
+cutoff. The detail area scrolls without shortening its content. JSON-encoded
+output is unpacked only when doing so preserves its data; literal escapes in
+ordinary text and commands remain literal. Copy retains the original text or
+complete structured payload, independently of presentation.
+
 Replay and live updates match by tool ID, including tools in earlier history.
 Expanded cards stay open when the current conversation reconnects. The temporary
 cached preview remains read-only while its conversation is syncing.
 
 Run the deterministic browser regressions with
-`go test -run 'TestTool(Terminal|ReplayRoutes|AcrossHistory|MCP)' .`; they use synthetic
+`go test -run 'TestTool(Terminal|ReplayRoutes|AcrossHistory|MCP|Inputs)' .`; they use synthetic
 Claude/Codex payloads and never send prompts to a live agent.
 
 ## Conversation loading
