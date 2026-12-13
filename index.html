@@ -3697,6 +3697,37 @@ function parsedToolJSON(text) {
   } catch (_) { return text; }
 }
 
+// Tool output is often prose or logs. Only explicit languages, file reads,
+// and labeled fences opt in; never infer output language from a command.
+function toolCodeLanguage(language, path) {
+  if (!language) language = path ? diffLanguage(path) : 'text';
+  if (typeof language !== 'string') return 'text';
+  const name = language.toLowerCase();
+  const aliases = {javascript:'js',typescript:'ts',python:'py',shell:'sh',elisp:'elisp'};
+  return Object.hasOwn(aliases, name) ? aliases[name]
+    : Object.hasOwn(DIFF_LANGUAGES, name) ? DIFF_LANGUAGES[name] : 'text';
+}
+
+function toolCodeHtml(source, language, context = {}) {
+  const escaped = escHtml(source);
+  // Keep the complete text and its copy source; limit only the extra styling.
+  if (context.colorCode === false || source.length > 50000 ||
+      source.split(/\r\n?|\n/).some(line => line.length > 500)) return escaped;
+  const color = context.colorCode || ((text, lang) => highlightCode(escHtml(text), lang));
+  if (language !== 'text') return color(source, language);
+  // Retain fences and surrounding prose verbatim, including whitespace.
+  const fences = /(^ {0,3}(`{3,}|~{3,})([\w+-]+)[^\S\r\n]*\r?\n)([\s\S]*?)(^ {0,3}\2[ \t]*(?=\r?$))/gm;
+  let html = '', cursor = 0;
+  for (const match of source.matchAll(fences)) {
+    const lang = toolCodeLanguage(match[3]);
+    html += escHtml(source.slice(cursor, match.index) + match[1]);
+    html += lang === 'text' ? escHtml(match[4]) : color(match[4], lang);
+    html += escHtml(match[5]);
+    cursor = match.index + match[0].length;
+  }
+  return cursor ? html + escHtml(source.slice(cursor)) : escaped;
+}
+
 function toolValueHtml(value, key = '', context = {}, depth = 0) {
   if (value !== null && typeof value === 'object' && depth < 8) {
     const entries = Object.entries(value);
@@ -3712,18 +3743,16 @@ function toolValueHtml(value, key = '', context = {}, depth = 0) {
   if (typeof value !== 'string') {
     const source = JSON.stringify(value, null, 2);
     if (value === null || typeof value !== 'object') return '<span class="tool-literal">' + escHtml(source) + '</span>';
-    return '<pre class="tool-code"><code>' + highlightCode(escHtml(source), 'json') + '</code></pre>';
+    return '<pre class="tool-code"><code>' + toolCodeHtml(source, 'json', context) + '</code></pre>';
   }
   if (value === '') return '<span class="tool-literal">""</span>';
   if (key === 'plan') return '<div class="md">' + renderMarkdown(value) + '</div>';
-  const aliases = {javascript:'js',typescript:'ts',python:'py',bash:'sh',shell:'sh',zsh:'sh'};
-  let language = /^(command|cmd)$/.test(key) ? 'sh'
-    : /^(code|script|content|old_string|new_string)$/.test(key)
-      ? aliases[context.language] || context.language || (context.path ? diffLanguage(context.path) : key === 'code' ? 'js' : 'text')
+  const language = /^(command|cmd)$/.test(key) ? 'sh'
+    : /^(code|script|content|old_string|new_string|formatted_output|output|stdout|text|)$/.test(key)
+      ? toolCodeLanguage(context.language || (key === 'code' && !context.path ? 'js' : ''), context.path)
       : 'text';
-  if (!['js', 'ts', 'py', 'sh', 'go', 'elisp', 'html', 'css', 'json', 'md', 'text'].includes(language)) language = 'text';
   const change = key === 'old_string' ? ' tool-removed' : key === 'new_string' ? ' tool-added' : '';
-  return '<pre class="tool-code' + change + '"><code>' + highlightCode(escHtml(value), language) + '</code></pre>';
+  return '<pre class="tool-code' + change + '"><code>' + toolCodeHtml(value, language, context) + '</code></pre>';
 }
 
 function toolSectionHtml(label, className, html, source) {
@@ -3736,17 +3765,20 @@ function toolSectionHtml(label, className, html, source) {
     '<div class="tool-section-body">' + html + '</div></section>';
 }
 
-function toolBodyHtml(tool) {
+function toolBodyHtml(tool, colorCode) {
   const sections = [];
   if (tool.rawInput !== null && tool.rawInput !== undefined) {
     const source = typeof tool.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool.rawInput, null, 2);
-    sections.push(toolSectionHtml('Input', 'tool-input', toolValueHtml(parsedToolJSON(tool.rawInput)), source));
+    sections.push(toolSectionHtml('Input', 'tool-input', toolValueHtml(parsedToolJSON(tool.rawInput), '', {colorCode}), source));
   }
   const details = toolContentHtml(tool.content);
   if (details) sections.push('<section class="tool-details"><div class="tool-section-label">Details</div>' + details + '</section>');
   if (tool.outputText) {
     const parts = tool.outputParts || [tool.outputText];
-    const output = parts.map(value => toolValueHtml(parsedToolJSON(value))).join('\n');
+    const input = parsedToolJSON(tool.rawInput);
+    const readPath = tool.kind === 'read' &&
+      ((input && (input.file_path || input.path)) || tool.locations?.[0]?.path);
+    const output = parts.map(value => toolValueHtml(parsedToolJSON(value), '', {path:readPath, colorCode})).join('\n');
     sections.push(toolSectionHtml('Output', 'tool-output', output, tool.outputSource ?? tool.outputText));
   }
   if (tool.terminalExit) {
@@ -3794,7 +3826,29 @@ function renderToolCard(toolEl) {
   }
 
   const body = toolEl.querySelector('.tool-body');
-  const bodyHtml = toolBodyHtml(tool);
+  // Cache only this card's bounded rendered snippets. Never tokenize a hidden
+  // card or repeatedly tokenize the growing prefix of an active stream.
+  const colored = toolEl.classList.contains('expanded') &&
+    (!tool.status || tool.status === 'completed' || tool.status === 'failed');
+  if (!body._codeCache) body._codeCache = new Map();
+  const colorCode = colored ? (source, language) => {
+    const key = language + '\0' + source;
+    if (body._codeCache.has(key)) return body._codeCache.get(key);
+    const html = highlightCode(escHtml(source), language);
+    const size = key.length + html.length;
+    if (size <= 200000) {
+      let used = 0;
+      for (const [k, v] of body._codeCache) used += k.length + v.length;
+      for (const [k, v] of body._codeCache) {
+        if (used + size <= 200000) break;
+        used -= k.length + v.length;
+        body._codeCache.delete(k);
+      }
+      body._codeCache.set(key, html);
+    }
+    return html;
+  } : false;
+  const bodyHtml = toolBodyHtml(tool, colorCode);
   if (body._toolHtml !== bodyHtml) {
     const scrollTop = body.scrollTop;
     body.innerHTML = bodyHtml;
@@ -3828,6 +3882,7 @@ function setToolExpanded(toolEl, expanded) {
   toolEl.classList.toggle('expanded', expanded);
   toolEl.querySelector('.tool-header').setAttribute('aria-expanded', String(expanded));
   toolEl.querySelector('.tool-expand').textContent = expanded ? '▾' : '▸';
+  if (expanded) renderToolCard(toolEl);
 }
 
 function registerToolMsg(el) {
@@ -4899,6 +4954,8 @@ function toolExitMetadata(raw) {
 function toolResultBlockParts(block) {
   if (!block || typeof block !== 'object') return [block];
   if (typeof block.text === 'string') {
+    // Keep code and its language together for the renderer.
+    if (block.language || block.path || block.file_path) return [block];
     const {text, ...details} = block;
     if (details.type === 'text') delete details.type;
     return Object.keys(details).length ? [text, details] : [text];
@@ -4916,6 +4973,7 @@ function toolRawOutputParts(raw) {
   if (raw == null || toolExitMetadata(raw)) return [];
   if (Array.isArray(raw)) return raw.length ? raw.flatMap(toolResultBlockParts) : [raw];
   if (typeof raw !== 'object') return [raw];
+  if (raw.language || raw.path || raw.file_path) return [raw];
   for (const key of ['formatted_output', 'output', 'text']) {
     if (raw[key] !== undefined && raw[key] !== null) {
       const {[key]: value, ...details} = raw;
@@ -4964,10 +5022,27 @@ function toolOutputSnapshot(update) {
   const serialize = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
   const parts = toolRawOutputParts(update.rawOutput);
   const rawTexts = new Set(parts.map(serialize));
+  // Code metadata stays attached to its value, but adapters may repeat that
+  // same value as a plain readable block. Preserve the original deduplication.
+  for (const part of parts) {
+    if (!part || typeof part !== 'object' || !(part.language || part.path || part.file_path)) continue;
+    for (const key of ['formatted_output', 'output', 'text']) {
+      if (typeof part[key] === 'string') rawTexts.add(part[key]);
+    }
+  }
   // ACP may provide additional readable content alongside the raw result.
   // Suppress only its copies of raw values, never distinct content blocks.
   const extra = toolContentOutputParts(update.content, parts.length > 0).filter(part => !rawTexts.has(serialize(part)));
-  parts.push(...extra);
+  for (const part of extra) {
+    // Conversely, readable content can add a language to a raw plain string.
+    // Enrich that occurrence instead of displaying a second copy. Keep extra
+    // below so source-copy still includes the additional metadata.
+    const index = part && typeof part === 'object' && (part.language || part.path || part.file_path)
+      ? parts.findIndex(raw => typeof raw === 'string' &&
+          ['formatted_output', 'output', 'text'].some(key => part[key] === raw)) : -1;
+    if (index >= 0) parts[index] = part;
+    else parts.push(part);
+  }
   const text = parts.map(serialize).join('\n');
   let source = text;
   if (update.rawOutput != null && !toolExitMetadata(update.rawOutput)) {

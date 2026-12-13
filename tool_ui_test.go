@@ -5,6 +5,91 @@ import (
 	"testing"
 )
 
+// Closest: TestToolMCPResultsReadableAndSafe protects output completeness.
+// These cases separately protect language selection without guessing at logs.
+func TestToolOutputSyntaxHighlighting(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	state := page.evalObject(t, "(() => {\n"+`
+  clearMessages(); showChat();
+  const source = 'const greeting = "hello";\n// <script>unsafe()</script>\n';
+  const fence = String.fromCharCode(96).repeat(3);
+  const cases = [
+    {name:'Read source', kind:'read', rawInput:{file_path:'/workspace/example.ts'}, rawOutput:source, colored:true},
+    {name:'Located read', kind:'read', locations:[{path:'/workspace/example.js'}], rawOutput:source, colored:true},
+    {name:'Structured code', rawOutput:{language:'typescript',output:source}, colored:true},
+    {name:'Formatted code', rawOutput:{language:'typescript',formatted_output:source}, colored:true},
+    {name:'Code with readable duplicate', rawOutput:{language:'typescript',output:source}, content:[{type:'content',content:{type:'text',text:source}}], colored:true},
+    {name:'MCP code', rawOutput:{result:{content:[{type:'text',language:'javascript',text:source}]}}, content:[{type:'content',content:{type:'text',text:source}}], colored:true},
+    {name:'Readable code metadata',rawOutput:source,content:[{type:'content',content:{type:'text',language:'javascript',text:source}}],colored:true,copyIncludesContent:true},
+    {name:'Fenced output', kind:'execute', rawOutput:'Result:\n'+fence+'js\n'+source+fence+'\nDone.', colored:true},
+    {name:'Ordinary logs', kind:'execute', rawInput:{command:'cat example.ts',path:'example.ts'}, rawOutput:source, colored:false},
+    {name:'Unknown file', kind:'read',rawInput:{path:'example.unknown'},rawOutput:source,colored:false},
+    {name:'Unknown language',rawOutput:{language:'__proto__',output:source},colored:false},
+    {name:'Prototype extension',kind:'read',rawInput:{path:'example.constructor'},rawOutput:source,colored:false},
+  ];
+  const results = cases.map((c,i)=>{
+    const card=addToolMsg(mergeToolUpdate(null,{sessionUpdate:'tool_call',toolCallId:'syntax'+i,title:c.name,status:'completed',...c}));
+    card.querySelector('.tool-header').click();
+    const output=card.querySelector('.tool-output');
+    const expected=c.copyIncludesContent ? JSON.stringify({rawOutput:c.rawOutput,content:c.content},null,2)
+      : typeof c.rawOutput==='string'?c.rawOutput:JSON.stringify(c.rawOutput,null,2);
+    return {name:c.name,colored:!!output.querySelector('.tok-kw'),expected:c.colored,
+      copied:decodeCodeSource(output)===expected,safe:!output.querySelector('script'),plain:c.colored || !output.querySelector('[class^="tok-"]'),
+      intact:output.textContent.includes(source), once:output.textContent.split(source).length===2};
+  });
+  headerTitle.textContent='Syntax highlighting'; statusText.textContent='Connected'; messagesEl.scrollTop=0;
+  return {results,overflow:document.documentElement.scrollWidth>innerWidth};
+})()`)
+	for _, raw := range state["results"].([]interface{}) {
+		result := raw.(map[string]interface{})
+		if result["colored"] != result["expected"] || result["copied"] != true || result["safe"] != true || result["intact"] != true || result["once"] != true || result["plain"] != true {
+			t.Errorf("output highlighting: %v", result)
+		}
+	}
+	if state["overflow"] != false {
+		t.Error("highlighted output overflows phone")
+	}
+	saveUIShot(t, page, "tool-syntax-phone")
+	page.call(t, "Emulation.setDeviceMetricsOverride", map[string]interface{}{"width": 1200, "height": 844, "deviceScaleFactor": 1, "mobile": false})
+	saveUIShot(t, page, "tool-syntax-desktop")
+}
+
+// Closest: TestToolTerminalOutputAndDisclosure protects streamed text. This
+// checks that coloring adds no tokenizer work while closed or streaming and
+// that completed, unchanged code is reused when reopening a card.
+func TestToolHighlightingWorkIsBounded(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	state := page.evalObject(t, `(() => {
+  clearMessages(); showChat();
+  const original=highlightCode; let calls=0;
+  highlightCode=(...args)=>{calls++;return original(...args);};
+  try {
+    const card=addToolMsg(mergeToolUpdate(null,{sessionUpdate:'tool_call',toolCallId:'bounded',kind:'read',rawInput:{path:'test.js'},status:'in_progress',rawOutput:'const first = 1;\n'}));
+    const closed=calls;
+    card.querySelector('.tool-header').click();
+    updateToolMsg(card,{sessionUpdate:'tool_call_update',rawOutput:'const first = 1;\nconst second = 2;\n'});
+    const streaming=calls;
+    updateToolMsg(card,{sessionUpdate:'tool_call_update',status:'completed'});
+    const completed=calls, colored=!!card.querySelector('.tool-output .tok-kw');
+    card.querySelector('.tool-header').click();card.querySelector('.tool-header').click();
+    updateToolMsg(card,{sessionUpdate:'tool_call_update',status:'completed'});
+    const cached=calls;
+    const huge='const value = "large";\n'.repeat(10000);
+    updateToolMsg(card,{sessionUpdate:'tool_call_update',rawOutput:huge});
+    const bounded=calls===cached && !card.querySelector('.tool-output .tok-kw') && card.querySelector('.tool-output pre').textContent===huge;
+    const beforeInput=calls;
+    const inputSafe=toolValueHtml({path:'large.js',content:huge}).includes('large') && calls===beforeInput;
+    const longLine='const value = "x"; '+ 'x'.repeat(20000), beforeLine=calls;
+    updateToolMsg(card,{sessionUpdate:'tool_call_update',rawOutput:longLine});
+    const lineSafe=calls===beforeLine && !card.querySelector('.tool-output .tok-kw') && card.querySelector('.tool-output pre').textContent===longLine;
+    return {closed,streaming,completed,cached,colored,bounded,inputSafe,lineSafe};
+  } finally {highlightCode=original;}
+ })()`)
+	if state["closed"] != float64(0) || state["streaming"] != float64(0) || state["completed"] == float64(0) || state["cached"] != state["completed"] || state["colored"] != true || state["bounded"] != true || state["inputSafe"] != true || state["lineSafe"] != true {
+		t.Fatalf("highlighting work is not bounded: %v", state)
+	}
+}
+
 // Unlike TestToolReplayMessageFormat / TestToolOutputTextExtraction (Go-only
 // payload checks), these exercise the actual page with current adapter shapes.
 func TestToolTerminalOutputAndDisclosure(t *testing.T) {

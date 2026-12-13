@@ -43,12 +43,21 @@ output is unpacked only when doing so preserves its data; literal escapes in
 ordinary text and commands remain literal. Copy retains the original text or
 complete structured payload, independently of presentation.
 
+Code output uses the existing syntax colors when a file-read path, explicit
+language/path metadata, or a labeled code fence identifies a supported language.
+Ordinary logs stay plain; a command mentioning a source file does not make its
+output code. Coloring runs when a completed card is expanded, with a bounded
+per-card cache. Active streams, values longer than 50,000 characters, and values
+with lines longer than 500 characters stay plain, retaining their complete text
+and original copy source. No highlighting
+library or extra network request is required.
+
 Replay and live updates match by tool ID, including tools in earlier history.
 Expanded cards stay open when the current conversation reconnects. The temporary
 cached preview remains read-only while its conversation is syncing.
 
 Run the deterministic browser regressions with
-`go test -run 'TestTool(Terminal|ReplayRoutes|AcrossHistory|MCP|Inputs)' .`; they use synthetic
+`go test -run 'TestTool(Terminal|ReplayRoutes|AcrossHistory|MCP|Inputs|OutputSyntax|HighlightingWork)' .`; they use synthetic
 Claude/Codex payloads and never send prompts to a live agent.
 
 ## Conversation loading
