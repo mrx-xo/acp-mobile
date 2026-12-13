@@ -26,6 +26,8 @@ group. Your selected view is remembered after reload.
 
 ## Tool details
 
+Merged and deployed on 2026-12-12; the private release retains the embedded reader.
+
 Tool cards use the same renderer for Claude and Codex. Select the card header
 (or focus it and press Enter/Space) to expand details; output remains selectable
 without collapsing the card. Terminal streams include the command, accumulated
@@ -37,7 +39,7 @@ Expanded cards stay open when the current conversation reconnects. The temporary
 cached preview remains read-only while its conversation is syncing.
 
 Run the deterministic browser regressions with
-`go test -run 'TestTool(Terminal|ReplayRoutes|MCP)' .`; they use synthetic
+`go test -run 'TestTool(Terminal|ReplayRoutes|AcrossHistory|MCP)' .`; they use synthetic
 Claude/Codex payloads and never send prompts to a live agent.
 
 ## Conversation loading
