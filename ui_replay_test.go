@@ -173,3 +173,118 @@ func TestHistoryLoadingIsHeaderProgressLine(t *testing.T) {
 		t.Fatalf("loading line must keep a visually hidden status label: %v", state)
 	}
 }
+
+// Same-session reconnect coverage does not protect switching away and back:
+// the preview must already be visible before the new socket speaks.
+func TestConversationPreviewIsImmediateAndInertUntilSynced(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	page.eval(t, `
+  window.WebSocket=class {static OPEN=1;static CLOSING=2;static CLOSED=3;constructor(){this.readyState=1;}close(){}send(){}};
+  window.deliver=m=>ws.onmessage({data:JSON.stringify(m)});
+  window.a={pid:111,sessionId:'cache-a',bufferName:'A'};
+  window.b={pid:222,sessionId:'cache-b',bufferName:'B'};
+  selectSession(a);ws.onopen();
+  deliver({method:'acp-multiplex/replay_start'});
+  deliver({id:0,result:{sessionId:'cache-a'}});
+  deliver({method:'session/update',params:{sessionId:'cache-a',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Remember this conversation'}}}});
+  deliver({method:'acp-multiplex/replay_complete'});
+ `)
+	page.waitFor(t, `historyReady`)
+	page.eval(t, `const tool=document.createElement('div');tool.className='msg tool';tool.innerHTML='<div class="tool-header">Large tool result</div><div class="tool-body">'+ 'x'.repeat(2*1024*1024)+'</div>';messagesEl.appendChild(tool);`)
+	state := page.evalObject(t, `(()=>{selectSession(b);const isolated=!messagesEl.textContent.includes('Remember');selectSession(a);ws.onopen();return {isolated,visible:messagesEl.textContent.includes('Remember'),inert:messagesEl.inert,disabled:sendBtn.disabled,syncing:statusText.textContent.includes('Syncing') && statusText.getBoundingClientRect().width > 20};})()`)
+	for _, k := range []string{"isolated", "visible", "inert", "disabled", "syncing"} {
+		if state[k] != true {
+			t.Fatalf("preview %s: %v", k, state)
+		}
+	}
+	saveUIShot(t, page, "cached-conversation")
+	page.eval(t, `deliver({method:'acp-multiplex/replay_start'});deliver({id:0,result:{sessionId:'cache-a'}});deliver({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',text:'Authoritative replacement'}}});deliver({method:'acp-multiplex/replay_complete'});`)
+	page.waitFor(t, `historyReady`)
+	if page.eval(t, `messagesEl.inert || messagesEl.textContent.includes('Remember') || !messagesEl.textContent.includes('Authoritative replacement')`) != false {
+		t.Fatal("preview not replaced by current replay")
+	}
+	// A restarted agent with the same label must not inherit the old preview.
+	if page.eval(t, `selectSession({...a,sessionId:'different',pid:333});messagesEl.textContent.includes('Authoritative')`) != false {
+		t.Fatal("cache crossed session identity")
+	}
+}
+
+func TestOlderHistoryDoesNotDisturbLiveTurnOrPermissions(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	page.eval(t, `
+  window.WebSocket=class {static OPEN=1;static CLOSING=2;static CLOSED=3;constructor(){this.readyState=1;this.sent=[];}close(){}send(m){this.sent.push(JSON.parse(m));}};
+  window.deliver=m=>ws.onmessage({data:JSON.stringify(m)});
+  window.record=(kind,text)=>({method:'session/update',params:{sessionId:'live',update:{sessionUpdate:kind,content:{type:'text',text}}}});
+  selectSession({pid:111,sessionId:'live',bufferName:'Live'});ws.onopen();
+  deliver({method:'acp-multiplex/replay_start'});deliver({id:0,result:{sessionId:'live'}});
+  deliver(record('user_message_chunk','current question'));deliver(record('agent_message_chunk','current answer'));
+  deliver({method:'acp-mobile/history_state',params:{more:true}});deliver({method:'acp-multiplex/replay_complete'});
+ `)
+	page.waitFor(t, `historyReady`)
+	state := page.evalObject(t, `(()=>{const hint=document.getElementById('load-more-hint');if(hint){hint.click();hint.click();}return {hint:!!hint,requests:ws.sent.filter(m=>m.method==='acp-mobile/history').length};})()`)
+	if state["hint"] != true || state["requests"] != float64(1) {
+		t.Fatalf("history paging control: %v", state)
+	}
+	page.eval(t, `
+  deliver({method:'acp-mobile/history_record',params:{message:{id:0,result:{sessionId:'old-identity',modes:{currentModeId:'dangerous'}}}}});
+  deliver({method:'acp-mobile/history_record',params:{message:record('user_message_chunk','older question')}});
+  deliver({method:'acp-mobile/history_record',params:{message:{method:'session/request_permission',id:77,params:{toolCall:{title:'Old permission'},options:[{optionId:'yes',name:'Allow',kind:'allow_once'}]}}}});
+  deliver({method:'acp-mobile/history_record',params:{message:record('agent_message_chunk','older answer')}});
+  deliver(record('agent_message_chunk',' arriving live'));
+  deliver({method:'acp-mobile/history_end',params:{more:false}});
+ `)
+	state = page.evalObject(t, `(()=>{const text=messagesEl.textContent;return {identity:sessionId,busy:processing,permissions:pendingPermissions.length,buttons:messagesEl.querySelectorAll('.perm-btn').length,ordered:text.indexOf('older question')<text.indexOf('Old permission')&&text.indexOf('Old permission')<text.indexOf('older answer')&&text.indexOf('older answer')<text.indexOf('current question'),live:text.includes('arriving live')};})()`)
+	if state["identity"] != "live" || state["busy"] != true || state["permissions"] != float64(0) || state["buttons"] != float64(0) || state["ordered"] != true || state["live"] != true {
+		t.Fatalf("history changed live state: %v", state)
+	}
+}
+
+func TestHistoryAnchorSurvivesCachedSync(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	page.eval(t, `
+ window.WebSocket=class{static OPEN=1;static CLOSING=2;static CLOSED=3;constructor(){this.readyState=1;this.sent=[];}close(){}send(m){this.sent.push(JSON.parse(m));}};
+ window.deliver=m=>ws.onmessage({data:JSON.stringify(m)});
+ window.record=(kind,text)=>({method:'session/update',params:{sessionId:'anchor',update:{sessionUpdate:kind,text}}});
+ window.start=()=>{ws.onopen();deliver({method:'acp-multiplex/replay_start'});deliver({id:0,result:{sessionId:'anchor'}});};
+ window.exchange=i=>[record('user_message_chunk','Question '+i),record('agent_message_chunk','Answer '+i+'\n\nDetailed explanation.'),record('turn_complete','')];
+ window.a={pid:1,sessionId:'anchor',bufferName:'History'};
+ selectSession(a);start();for(let i=0;i<30;i++)exchange(i).forEach(deliver);deliver({method:'acp-multiplex/replay_complete'});
+ `)
+	page.waitFor(t, `historyReady`)
+	page.eval(t, `while(renderedTurnStart>0)loadMoreHistory();messagesEl.scrollTop=0;isAtBottom=false;selectSession({pid:2,sessionId:'other'});selectSession(a);start();for(let i=26;i<30;i++)exchange(i).forEach(deliver);deliver({method:'acp-mobile/history_state',params:{more:true}});deliver({method:'acp-multiplex/replay_complete'});`)
+	state := page.evalObject(t, `({kept:messagesEl.textContent.includes('Question 0'),requested:ws.sent.some(m=>m.method==='acp-mobile/history')})`)
+	if state["kept"] != true || state["requested"] != true {
+		t.Fatalf("sync lost reader anchor before recovering history: %v", state)
+	}
+	// A reconnect retains the session ID while replaying; keyboard sending must
+	// still keep the draft intact until synchronization finishes.
+	page.eval(t, `sessionId='anchor';promptEl.value='Keep this draft';sendPrompt();`)
+	if page.eval(t, `promptEl.value==='Keep this draft' && !ws.sent.some(m=>m.method==='session/prompt')`) != true {
+		t.Fatal("sent a prompt during history synchronization")
+	}
+
+	page.eval(t, `for(let i=0;i<26;i++)for(const message of exchange(i))deliver({method:'acp-mobile/history_record',params:{message}});deliver({method:'acp-mobile/history_end',params:{more:false}});`)
+	page.waitFor(t, `historyReady&&!replayMode`)
+	state = page.evalObject(t, `({kept:messagesEl.textContent.includes('Question 0'),top:messagesEl.scrollTop})`)
+	if state["kept"] != true || state["top"].(float64) > 40 {
+		t.Fatalf("sync did not restore reader anchor: %v", state)
+	}
+}
+
+func TestHistoricalImagesShareOneMemoryBudget(t *testing.T) {
+	page := openComposerTestPage(t, 844, 844)
+	state := page.evalObject(t, `(()=>{
+  allReplayTurns=[{type:'user',blocks:[{type:'image',data:'a'.repeat(MAX_REPLAY_IMAGE_BASE64_CHARS),mimeType:'image/png'}]}];
+  renderedTurnStart=0;replayMode=false;
+  const img={method:'session/update',params:{update:{sessionUpdate:'user_message_chunk',content:{type:'image',data:'b'.repeat(MAX_INLINE_IMAGE_BASE64_CHARS),mimeType:'image/png'}}}};
+  olderHistoryLoading=true;
+  for(let i=0;i<4;i++)handleHistoryFrame({method:'acp-mobile/history_record',params:{message:structuredClone(img)}});
+  const buffered=olderHistoryBuffer.reduce((n,m)=>n+(m.params?.update?.content?.data?.length||0),0);
+  handleHistoryFrame({method:'acp-mobile/history_end',params:{more:false}});
+  const retained=allReplayTurns.reduce((n,t)=>n+(t.blocks||[]).reduce((n,b)=>n+(b.data?.length||0),0),0);
+  return {boundedBuffer:buffered<=MAX_REPLAY_IMAGE_BASE64_CHARS,boundedHistory:retained<=MAX_REPLAY_IMAGE_BASE64_CHARS};
+ })()`)
+	if state["boundedBuffer"] != true || state["boundedHistory"] != true {
+		t.Fatalf("historical images exceeded aggregate memory budget: %v", state)
+	}
+}

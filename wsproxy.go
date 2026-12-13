@@ -100,7 +100,11 @@ func handleWS(ws *websocket.Conn) {
 				return
 			}
 			log.Printf("ws: proxy start machine=%s pid=%s", machineID, pid)
-			err := proxyWebSocket(ws, peerWSURL(m, pid), hubOrigin)
+			target := peerWSURL(m, pid)
+			if q.Get("history") == "recent" {
+				target += "&history=recent"
+			}
+			err := proxyWebSocket(ws, target, hubOrigin)
 			log.Printf("ws: proxy end machine=%s pid=%s err=%v", machineID, pid, err)
 			return
 		}

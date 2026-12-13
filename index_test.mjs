@@ -188,6 +188,11 @@ function loadSocketClient(overrides = {}) {
     // ws.onmessage calls it first, so the socket block needs a stub that
     // reports "not a push frame" to reach the real assertions below.
     handleSocketFrame: () => false,
+    handleHistoryFrame: () => false,
+    resetOlderHistory: () => {},
+    captureHistoryAnchor: () => null,
+    historyRestoreAnchor: null,
+    finishRecentReplay: () => {},
     resetReplayBuffer: () => { calls.resetReplayBuffer++; },
     closeMsgMenu: () => {},
     closeReader: () => {},
@@ -227,7 +232,7 @@ test('a close followed by an open within two seconds never shows an error', asyn
   assert.equal(sockets.length, 2);
   sockets[1].open();
   assert.equal(context.statusText.className, 'header-status connected');
-  assert.equal(context.statusText.textContent, 'Connected');
+  assert.equal(context.statusText.textContent, 'Syncing…');
   assert.equal(statusClasses.some(value => value.split(/\s+/).includes('error')), false);
 });
 

@@ -162,7 +162,7 @@ func TestWSHandlerRejectsUnknownMachine(t *testing.T) {
 
 func TestWSHandlerProxiesToKnownMachine(t *testing.T) {
 	node := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
-		websocket.Message.Send(ws, "node:"+ws.Request().URL.Query().Get("sock"))
+		websocket.Message.Send(ws, "node:"+ws.Request().URL.Query().Get("sock")+":"+ws.Request().URL.Query().Get("history"))
 	}))
 	defer node.Close()
 	withFleetFixture(t, "mrx", peerAt(t, "castor", "CASTOR", node.URL))
@@ -171,7 +171,7 @@ func TestWSHandlerProxiesToKnownMachine(t *testing.T) {
 	t.Cleanup(func() { testMode = old })
 	srv := httptest.NewServer(&websocket.Server{Handler: handleWS, Handshake: wsHandshake})
 	defer srv.Close()
-	c, err := websocket.Dial(wsURL(srv.URL, "/ws?machine=castor&sock=42"), "", srv.URL)
+	c, err := websocket.Dial(wsURL(srv.URL, "/ws?machine=castor&sock=42&history=recent"), "", srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestWSHandlerProxiesToKnownMachine(t *testing.T) {
 	if err := websocket.Message.Receive(c, &s); err != nil {
 		t.Fatal(err)
 	}
-	if s != "node:42" {
+	if s != "node:42:recent" {
 		t.Fatalf("got %q", s)
 	}
 }

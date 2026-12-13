@@ -24,6 +24,36 @@ recent first), and Machines. Machines groups live chats by their owning
 machine, using fleet display names. Pinned chats stay first within each
 group. Your selected view is remembered after reload.
 
+## Conversation loading
+
+The recent-history protocol is opt-in (`/ws?history=recent`). It sends session
+metadata and the latest four user exchanges first; `Load earlier messages`
+fetches older exchanges on the same connection. Old clients and fleet peers
+that do not support this option continue to use the full replay. Tool records,
+consecutive text/photo prompt blocks, and turn-completion records remain together.
+A single exchange with large tool output can still be expensive to transfer.
+
+Recently visited conversations have an immediate read-only preview while the
+current replay syncs. Previews live only in page memory: up to five entries,
+4 MiB of serialized HTML in total, 2 MiB per entry, expiring after ten minutes.
+They are keyed by machine, session ID, and process ID. Reloading clears them;
+sessions without a known ID and oversized previews use the normal recent replay.
+Collapsed tool details are omitted from the inert preview. Cached permission
+controls remain inert until replaced by current state. If the reader was in
+older history, synchronization fetches enough older pages to restore the visible
+message anchor before replacing the preview. This may take longer than a bottom-of-chat sync.
+
+The bridge spools each connection's initial history to a private temporary file,
+unlinked immediately on Unix and removed at disconnect on Windows. It does not
+keep another full transcript in RAM. A reconnect creates a new snapshot and
+resets older-page pagination. History downloads run separately from incoming
+commands so a slow download does not hold up Stop or permission responses. A stalled older-page request reconnects after
+30 seconds rather than retrying an ambiguous cursor. Troubleshooting: inspect
+`conversationTiming` in the browser console for milliseconds from selection to
+first content insertion and replay synchronization; these are not network-only
+or painted-frame measurements. Look for `ws history:` in server logs for spool
+failures. Omitting `history=recent` exercises the original full-replay bridge.
+
 ## Message spacing and copying
 
 Sent and queued prompts retain their original line breaks, blank lines, tabs,

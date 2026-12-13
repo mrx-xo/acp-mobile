@@ -2723,6 +2723,17 @@ func bridgeWebSocket(ws *websocket.Conn, sockPath string) {
 	}
 	defer conn.Close()
 
+	var history *replayHistory
+	if ws.Request().URL.Query().Get("history") == "recent" {
+		history, err = newReplayHistory()
+		if err != nil {
+			log.Printf("ws history: %v", err)
+			ws.Close()
+			return
+		}
+		defer history.close()
+	}
+
 	unregister := registerPhoneSocket(func(frame string) {
 		// Conn.Write is mutex-guarded in x/net/websocket; safe from here.
 		websocket.Message.Send(ws, frame)
@@ -2756,6 +2767,33 @@ func bridgeWebSocket(ws *websocket.Conn, sockPath string) {
 		brMu.Unlock()
 	}
 
+	// History downloads may block on a slow phone. Keep them off the inbound
+	// command reader so Stop and permission responses still reach the agent.
+	historyRequests := make(chan struct{}, 1)
+	historyStop := make(chan struct{})
+	historyDone := make(chan struct{})
+	go func() {
+		defer close(historyDone)
+		for {
+			select {
+			case <-historyStop:
+				return
+			case <-historyRequests:
+				var err error
+				if history != nil {
+					err = history.sendPage(ws, false)
+				} else {
+					err = historyFrame(ws, "acp-mobile/history_end", map[string]any{"more": false})
+				}
+				if err != nil {
+					once.Do(closeAll)
+					return
+				}
+			}
+		}
+	}()
+	defer func() { close(historyStop); <-historyDone }()
+
 	go func() {
 		defer once.Do(closeAll)
 		for {
@@ -2766,6 +2804,18 @@ func bridgeWebSocket(ws *websocket.Conn, sockPath string) {
 				}
 				return
 			}
+			var internal struct {
+				Method string `json:"method"`
+			}
+			if json.Unmarshal([]byte(msg), &internal) == nil && internal.Method == "acp-mobile/history" {
+				select {
+				case historyRequests <- struct{}{}:
+				default:
+				}
+
+				continue
+			}
+
 			var req struct {
 				ID     json.RawMessage `json:"id"`
 				Method string          `json:"method"`
@@ -2808,6 +2858,22 @@ func bridgeWebSocket(ws *websocket.Conn, sockPath string) {
 				Method string          `json:"method"`
 			}
 			decoded := json.Unmarshal(line, &rsp) == nil
+
+			if history != nil && replaying && rsp.Method != "acp-multiplex/replay_start" {
+				if rsp.Method == "acp-multiplex/replay_complete" {
+					if err := history.sendPage(ws, true); err != nil {
+						log.Printf("ws history: %v", err)
+						once.Do(closeAll)
+						return
+					}
+				} else {
+					if err := history.append(line); err != nil {
+						log.Printf("ws history: %v", err)
+						once.Do(closeAll)
+					}
+					return
+				}
+			}
 			if rsp.Method == "acp-multiplex/replay_start" {
 				replaying = true
 			} else if rsp.Method == "acp-multiplex/replay_complete" {

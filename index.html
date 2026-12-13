@@ -314,6 +314,10 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
 }
+#header .header-status.syncing {
+  position: static; width: auto; height: auto; overflow: visible; clip: auto;
+  color: var(--orange);
+}
 /* While the socket is down the old transcript stays on screen, but its
    permission cards belong to a request the new socket will replay
    fresh. Make them inert so a tap cannot answer a stale id. */
@@ -3309,7 +3313,7 @@ function resetReplayBuffer() {
 // Bound replay image data while websocket frames are still arriving. Without
 // this rolling limit, the quiet-period timer can retain an entire image-heavy
 // history before flushReplay gets a chance to compact it.
-function bufferReplayMessage(message, maxChars) {
+function boundReplayImage(message, state, maxChars) {
   const limit = maxChars === undefined ? MAX_REPLAY_IMAGE_BASE64_CHARS : maxChars;
   const update = message && message.method === 'session/update' && message.params
     ? message.params.update : null;
@@ -3324,15 +3328,22 @@ function bufferReplayMessage(message, maxChars) {
       update.content = {type: 'image_omitted', reason: 'too-large'};
     } else {
       const entry = {update, chars: content.data.length};
-      replayBufferedImages.push(entry);
-      replayBufferedImageChars += entry.chars;
-      while (replayBufferedImageChars > limit && replayBufferedImages.length) {
-        const oldest = replayBufferedImages.shift();
-        replayBufferedImageChars -= oldest.chars;
+      state.images.push(entry);
+      state.chars += entry.chars;
+      while (state.chars > limit && state.images.length) {
+        const oldest = state.images.shift();
+        state.chars -= oldest.chars;
         oldest.update.content = {type: 'image_omitted', reason: 'history-limit'};
       }
     }
   }
+
+}
+
+function bufferReplayMessage(message, maxChars) {
+  const state = {images: replayBufferedImages, chars: replayBufferedImageChars};
+  boundReplayImage(message, state, maxChars);
+  replayBufferedImageChars = state.chars;
   replayBuffer.push(message);
 }
 
@@ -3758,7 +3769,7 @@ function addErrorMsg(text) {
   return d;
 }
 
-function addPermissionMsg(msg, interactive) {
+function addPermissionMsg(msg, interactive, parent = messagesEl) {
   const params = msg.params || {};
   const tc = params.toolCall || {};
   const options = params.options || [];
@@ -3835,7 +3846,7 @@ function addPermissionMsg(msg, interactive) {
       btn.onclick = () => {
         // A card left on screen through a reconnect is stale; the replay
         // renders the live request again with fresh buttons.
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (replayMode || !ws || ws.readyState !== WebSocket.OPEN) return;
         const optionId = btn.getAttribute('data-option-id');
         // Send response
         ws.send(JSON.stringify({
@@ -3853,8 +3864,8 @@ function addPermissionMsg(msg, interactive) {
     pendingPermissions.push({ id: msg.id, element: d });
   }
 
-  messagesEl.appendChild(d);
-  if (isAtBottom) scrollToBottom();
+  parent.appendChild(d);
+  if (parent === messagesEl && isAtBottom) scrollToBottom();
   return d;
 }
 
@@ -3876,6 +3887,7 @@ function addPlanApprovalButtons(toolEl) {
   rejectBtn.style.cssText = 'border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;background:#8b2020;color:#fff';
 
   function respond(approved) {
+    if (replayMode || !ws || ws.readyState !== WebSocket.OPEN) return;
     // Check if there's a pending permission we can respond to
     const pending = pendingPermissions.find(p => true); // any pending permission
     if (pending) {
@@ -4335,6 +4347,134 @@ function cycleMode() {
   }));
 }
 
+// Recently visited transcripts are previews only. No HTML is persisted, and
+// cached controls remain inert until an authoritative replay replaces them.
+const conversationPreviews = new Map();
+let previewKey = null;
+let olderHistoryAvailable = false;
+let olderHistoryLoading = false;
+let olderHistoryBuffer = [];
+let olderHistoryImages = {images: [], chars: 0};
+let historyRestoreAnchor = null;
+let olderHistoryTimer = null;
+let conversationTiming = null;
+function previewIdentity(session) {
+  return session.sessionId ? JSON.stringify([session.machine || HUB_MACHINE || '', session.sessionId, session.pid]) : null;
+}
+function rememberConversationPreview() {
+  if (!previewKey || replayMode || messagesEl.inert || !messagesEl.children.length) return;
+  const nodes = Array.from(messagesEl.children, el => el.cloneNode(true));
+  // Collapsed bodies are invisible and cannot be expanded in an inert preview.
+  // Omitting them keeps a multi-megabyte tool result from evicting useful text.
+  for (const node of nodes) {
+    if (node.matches('.tool:not(.expanded)')) node.querySelector('.tool-body')?.replaceChildren();
+  }
+  const bytes = nodes.reduce((n, el) => n + el.outerHTML.length * 2, 0);
+  if (bytes > 2 * 1024 * 1024) { conversationPreviews.delete(previewKey); return; }
+  conversationPreviews.delete(previewKey);
+  conversationPreviews.set(previewKey, {nodes,
+    top: messagesEl.scrollTop, bottom: isAtBottom, bytes, at: Date.now()});
+  let size = [...conversationPreviews.values()].reduce((n, p) => n + p.bytes, 0);
+  while (conversationPreviews.size > 5 || size > 4 * 1024 * 1024) {
+    const key = conversationPreviews.keys().next().value;
+    size -= conversationPreviews.get(key).bytes;
+    conversationPreviews.delete(key);
+  }
+}
+function restoreConversationPreview() {
+  const p = conversationPreviews.get(previewKey);
+  if (!p) return;
+  if (Date.now() - p.at > 10 * 60 * 1000) { conversationPreviews.delete(previewKey); return; }
+  messagesEl.replaceChildren(...p.nodes.map(el => el.cloneNode(true)));
+  messagesEl.inert = true;
+  messagesEl.scrollTop = p.top;
+  isAtBottom = p.bottom;
+  markConversationVisible();
+}
+function markConversationVisible() {
+  if (conversationTiming && conversationTiming.firstVisibleMs == null)
+    conversationTiming.firstVisibleMs = performance.now() - conversationTiming.started;
+}
+function resetOlderHistory() {
+  clearTimeout(olderHistoryTimer);
+  olderHistoryAvailable = false;
+  olderHistoryLoading = false;
+  olderHistoryBuffer = [];
+  olderHistoryImages = {images: [], chars: 0};
+}
+function turnAnchor(turn) {
+  const content = turn.type === 'tool' ? turn.toolCallId || turn.tool.title
+    : turn.type === 'permission' ? String(turn.msg.id)
+    : turn.type === 'user' ? JSON.stringify((turn.blocks || []).map(b => [b.type, b.text || '']))
+    : turn.messageId || turn.text || '';
+  let hash = 2166136261;
+  for (const char of String(content)) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return turn.type + ':' + (hash >>> 0).toString(36);
+}
+function captureHistoryAnchor() {
+  if (isAtBottom) return null;
+  const top = messagesEl.getBoundingClientRect().top;
+  const node = Array.from(messagesEl.querySelectorAll('[data-history-anchor]'))
+    .find(el => el.getBoundingClientRect().bottom > top);
+  return node ? {key: node.dataset.historyAnchor, offset: node.getBoundingClientRect().top - top} : null;
+}
+function requestHistoryPage() {
+  olderHistoryLoading = true;
+  olderHistoryBuffer = [];
+  olderHistoryImages = {images: [], chars: 0};
+  ws.send(JSON.stringify({method: 'acp-mobile/history'}));
+  olderHistoryTimer = setTimeout(() => { if (olderHistoryLoading) ws.close(); }, 30000);
+}
+function finishRecentReplay() {
+  if (historyRestoreAnchor && olderHistoryAvailable &&
+      !assembleReplay(replayBuffer, false).turns.some(t => turnAnchor(t) === historyRestoreAnchor.key)) {
+    requestHistoryPage();
+    return;
+  }
+  flushReplay();
+}
+
+function handleHistoryFrame(msg) {
+  if (msg.method === 'acp-mobile/history_state') {
+    olderHistoryAvailable = !!msg.params?.more;
+    return true;
+  }
+  if (msg.method === 'acp-mobile/history_record') {
+    if (olderHistoryLoading && msg.params?.message) {
+      boundReplayImage(msg.params.message, olderHistoryImages);
+      olderHistoryBuffer.push(msg.params.message);
+    }
+    return true;
+  }
+  if (msg.method !== 'acp-mobile/history_end') return false;
+  if (!olderHistoryLoading) return true;
+  clearTimeout(olderHistoryTimer);
+  olderHistoryLoading = false;
+  olderHistoryImages = {images: [], chars: 0};
+  if (msg.params?.error) {
+    if (replayMode && historyRestoreAnchor) { ws.close(); return true; }
+    olderHistoryBuffer = [];
+    showLoadMoreHint('Could not load earlier messages. Tap to retry');
+    return true;
+  }
+  olderHistoryAvailable = !!msg.params?.more;
+  if (replayMode && historyRestoreAnchor) {
+    const combined = olderHistoryBuffer.concat(replayBuffer);
+    olderHistoryBuffer = [];
+    resetReplayBuffer();
+    combined.forEach(message => bufferReplayMessage(message));
+    finishRecentReplay();
+    return true;
+  }
+  const {turns} = assembleReplay(olderHistoryBuffer, false);
+  olderHistoryBuffer = [];
+  allReplayTurns = turns.concat(allReplayTurns);
+  limitReplayImageMemory(allReplayTurns);
+  renderedTurnStart += turns.length;
+  loadMoreHistory();
+  return true;
+}
+
 // --- WebSocket & ACP protocol ---
 // --- Socket: connect, reconnect, keepalive ---
 // (index_test.mjs extracts this block into a vm; keep the end marker.)
@@ -4344,6 +4484,7 @@ function cycleMode() {
 // renders, so the old transcript never leaves the screen early.
 function clearMessages() {
   messagesEl.classList.remove('reconnecting');
+  messagesEl.inert = false;
   messagesEl.innerHTML = '';
   messagesEl._toolCalls = {};
   messagesEl._lastTool = null;
@@ -4352,6 +4493,12 @@ function clearMessages() {
 }
 
 function connect(pid, machine) {
+  historyRestoreAnchor = captureHistoryAnchor();
+  resetOlderHistory();
+  if (messagesEl.inert) {
+    statusText.textContent = 'Syncing…';
+    statusText.className = 'header-status syncing';
+  }
   resetThoughtState();
   currentUserMsg = null;
   replayMode = true;
@@ -4362,10 +4509,11 @@ function connect(pid, machine) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   let url = proto + '//' + location.host + basePath + '/ws';
   if (pid) url += '?sock=' + pid;
+  url += (pid ? '&' : '?') + 'history=recent';
   // A peer's session goes through the hub's proxy; the hub's own
   // sessions keep the plain local dial.
   if (machine && machine !== HUB_MACHINE) {
-    url += (pid ? '&' : '?') + 'machine=' + encodeURIComponent(machine);
+    url += '&machine=' + encodeURIComponent(machine);
   }
 
   // One live socket at a time. If a previous dial is still connecting or
@@ -4380,8 +4528,8 @@ function connect(pid, machine) {
 
   ws.onopen = () => {
     if (ws !== socket) return;
-    statusText.textContent = 'Connected';
-    statusText.className = 'header-status connected';
+    statusText.textContent = 'Syncing…';
+    statusText.className = 'header-status connected' + (messagesEl.inert ? ' syncing' : '');
     reconnectAttempts = 0;
     waitForSessionAttempts = 0;
     disconnectedAt = null;
@@ -4396,13 +4544,13 @@ function connect(pid, machine) {
     // The server's keepalive. Never enters the replay buffer or
     // handleMessage; its only job was to feed the silence timer above.
     if (msg.method === 'acp-mobile/ping') return;
-    if (handleSocketFrame(msg)) return;
+    if (handleSocketFrame(msg) || handleHistoryFrame(msg)) return;
     if (msg.method === 'acp-multiplex/replay_start') {
       replayStarted = true;
       return;
     }
     if (msg.method === 'acp-multiplex/replay_complete') {
-      if (replayMode && replayStarted) flushReplay();
+      if (replayMode && replayStarted) finishRecentReplay();
       return;
     }
     if (replayMode) {
@@ -4415,6 +4563,7 @@ function connect(pid, machine) {
   ws.onclose = () => {
     if (ws !== socket) return;
     cancelHistoryLoad();
+    resetOlderHistory();
     // Grace state: a drop that heals in a beat reads as busy, not dead.
     // scheduleReconnect promotes to Disconnected once retries have
     // failed for long enough.
@@ -4635,12 +4784,13 @@ function renderTurnBatch(turns, prepend) {
         break;
       }
       case 'thought':
-        addThoughtMsg(t.text, t.messageId, fragment);
+        if (prepend) fragment.appendChild(makeThoughtMsg(t.text, t.messageId));
+        else addThoughtMsg(t.text, t.messageId, fragment);
         break;
       case 'tool':
         lastToolEl = addToolMsgTo(fragment, t.tool);
         // Pending ExitPlanMode: show plan approval buttons (unless a permission card follows)
-        if (t.tool.kind === 'switch_mode' && t.tool.rawInput &&
+        if (!prepend && t.interactive && t.tool.kind === 'switch_mode' && t.tool.rawInput &&
             t.tool.rawInput.plan &&
             t.tool.status !== 'completed' && t.tool.status !== 'failed') {
           const hasPermAfter = turns.slice(_ti + 1).some(t2 => t2.type === 'permission');
@@ -4648,15 +4798,7 @@ function renderTurnBatch(turns, prepend) {
         }
         break;
       case 'permission': {
-        // Append batch so far, render permission (it appends to messagesEl),
-        // then start a new fragment for remaining turns
-        if (prepend) {
-          messagesEl.insertBefore(fragment, messagesEl.firstChild);
-        } else {
-          messagesEl.appendChild(fragment);
-        }
-        fragment = document.createDocumentFragment();
-        addPermissionMsg(t.msg, t.interactive || false);
+        addPermissionMsg(t.msg, !prepend && !!t.interactive, fragment);
         break;
       }
       case 'error': {
@@ -4669,6 +4811,7 @@ function renderTurnBatch(turns, prepend) {
         break;
       }
     }
+    if (fragment.lastElementChild) fragment.lastElementChild.dataset.historyAnchor = turnAnchor(t);
   }
   if (prepend) {
     messagesEl.insertBefore(fragment, messagesEl.firstChild);
@@ -4685,20 +4828,31 @@ function addToolMsgTo(parent, tool) {
   return d;
 }
 
-function showLoadMoreHint() {
+function showLoadMoreHint(label) {
   let hint = document.getElementById('load-more-hint');
   if (!hint) {
-    hint = document.createElement('div');
+    hint = document.createElement('button');
+    hint.type = 'button';
     hint.id = 'load-more-hint';
-    hint.style.cssText = 'text-align:center;padding:12px;color:var(--orange);font-size:13px;cursor:pointer';
+    hint.style.cssText = 'display:block;width:100%;border:0;background:none;text-align:center;padding:12px;color:var(--orange);font-size:13px;cursor:pointer';
     hint.textContent = 'Load earlier messages';
     hint.onclick = loadMoreHistory;
   }
+  hint.textContent = label || (olderHistoryLoading ? 'Loading earlier messages…' : 'Load earlier messages');
+  hint.setAttribute('aria-busy', String(olderHistoryLoading));
   messagesEl.insertBefore(hint, messagesEl.firstChild);
 }
 
 function loadMoreHistory() {
-  if (renderedTurnStart <= 0) return;
+  if (replayMode) return;
+  if (olderHistoryLoading) { showLoadMoreHint('Still loading earlier messages…'); return; }
+  if (renderedTurnStart <= 0) {
+    if (!olderHistoryAvailable) { document.getElementById('load-more-hint')?.remove(); return; }
+    if (!ws || ws.readyState !== WebSocket.OPEN) { showLoadMoreHint('Reconnect to load earlier messages'); return; }
+    requestHistoryPage();
+    showLoadMoreHint();
+    return;
+  }
   const LOAD_CHUNK = 20;
   const newStart = Math.max(0, renderedTurnStart - LOAD_CHUNK);
   const batch = allReplayTurns.slice(newStart, renderedTurnStart);
@@ -4714,7 +4868,7 @@ function loadMoreHistory() {
   renderTurnBatch(batch, true);
 
   // Re-add hint if there's more
-  if (renderedTurnStart > 0) {
+  if (renderedTurnStart > 0 || olderHistoryAvailable) {
     showLoadMoreHint();
   }
 
@@ -4724,10 +4878,8 @@ function loadMoreHistory() {
 
 // Process all buffered replay messages at once, skipping intermediate renders.
 // Assembles agent chunks into complete messages, renders once per message turn.
-function flushReplay() {
-  replayMode = false;
-  const msgs = replayBuffer;
-  resetReplayBuffer();
+function assembleReplay(msgs, applyState = true) {
+  let remoteTurnOpen = false;
 
   // First pass: process responses (initialize, session/new, prompt results)
   // and collect notification sequences into assembled turns.
@@ -4754,7 +4906,7 @@ function flushReplay() {
   const replayActivity = () => { if (remoteTurnOpen) replayBusy = true; };
   // Replay is the whole truth about this session: prompts this phone
   // sent before a reload are in it as user chunks like everyone else's.
-  localPromptIds.clear();
+  if (applyState) localPromptIds.clear();
   remoteTurnOpen = false;
 
   for (const msg of msgs) {
@@ -4774,12 +4926,12 @@ function flushReplay() {
         turns.push({type: 'error', text: errText});
         continue;
       }
-      if (msg.result && msg.result.agentInfo) {
+      if (applyState && msg.result && msg.result.agentInfo) {
         const info = msg.result.agentInfo;
         // Fallback only — once we know the buffer name, label/buffer wins.
         if (!currentBufferName) headerTitle.textContent = info.title || info.name || 'ACP';
       }
-      if (msg.result && msg.result.sessionId) {
+      if (applyState && msg.result && msg.result.sessionId) {
         sessionId = msg.result.sessionId;
         sendBtn.disabled = false;
         if (msg.result.cwd) projectCwd = msg.result.cwd;
@@ -4803,9 +4955,11 @@ function flushReplay() {
     // Notifications
     if (msg.method === 'acp-multiplex/meta' && msg.params && msg.params.name) {
       flushPendingUser();
-      currentBufferName = msg.params.name;
-      updateChatHeader();
-      fetchHeaderModel();
+      if (applyState) {
+        currentBufferName = msg.params.name;
+        updateChatHeader();
+        fetchHeaderModel();
+      }
       continue;
     }
     // Permission requests from agent (reverse calls)
@@ -4825,7 +4979,7 @@ function flushReplay() {
       flushPendingUser();
       continue;
     }
-    if (!sessionId && msg.params.sessionId) {
+    if (applyState && !sessionId && msg.params.sessionId) {
       sessionId = msg.params.sessionId;
       sendBtn.disabled = false;
     }
@@ -4924,10 +5078,10 @@ function flushReplay() {
       case 'available_commands_update':
         // Command list changed. Not a turn boundary: the agent publishes it
         // whenever it likes, often just after a new chat's first prompt.
-        if (sessionId) sendBtn.disabled = false;
+        if (applyState && sessionId) sendBtn.disabled = false;
         break;
       case 'current_mode_update':
-        if (update.currentModeId) {
+        if (applyState && update.currentModeId) {
           currentMode = update.currentModeId;
           updateModeBtn();
         }
@@ -4940,6 +5094,17 @@ function flushReplay() {
   flushPendingAgent();
   limitReplayImageMemory(turns);
 
+  const pendingPermission = msgs.at(-1)?.method === 'session/request_permission';
+  return {turns, replayBusy, remoteTurnOpen, replayEndsWithUser, currentAnonymousThoughtTurn, pendingPermission};
+}
+
+function flushReplay() {
+  replayMode = false;
+  const {turns, replayBusy, remoteTurnOpen: replayTurnOpen, replayEndsWithUser,
+    currentAnonymousThoughtTurn, pendingPermission} = assembleReplay(replayBuffer);
+  resetReplayBuffer();
+  remoteTurnOpen = replayTurnOpen;
+  pendingPermissions = [];
   // The last lifecycle marker in the ordered replay is authoritative.
   // Empty/new sessions remain idle; a trailing user prompt whose turn has
   // no turn_complete yet means the turn is still running. Trailing agent
@@ -4952,11 +5117,15 @@ function flushReplay() {
   // resolved cards; treating them as pending made idle chats show the
   // busy line and a Stop button.
   const lastTurn = turns[turns.length - 1];
-  if (lastTurn && lastTurn.type === 'permission') {
+  if (pendingPermission && lastTurn && lastTurn.type === 'permission') {
     lastTurn.interactive = true;
     remoteTurnOpen = true;
     setProcessing(true);
   }
+
+  // A historical plan cannot create a fresh approval. Only a pending plan
+  // at the tail of the currently open turn gets the legacy prompt fallback.
+  if (lastTurn?.type === 'tool' && replayBusy) lastTurn.interactive = true;
 
   // Store all turns; render only the last chunk
   const INITIAL_TURNS = 20;
@@ -4970,9 +5139,17 @@ function flushReplay() {
   clearMessages();
   allReplayTurns = turns;
   renderedTurnStart = Math.max(0, turns.length - INITIAL_TURNS);
+  if (historyRestoreAnchor) {
+    const anchorIndex = turns.findIndex(t => turnAnchor(t) === historyRestoreAnchor.key);
+    if (anchorIndex >= 0) renderedTurnStart = Math.min(renderedTurnStart, anchorIndex);
+  }
   const renderTurns = turns.slice(renderedTurnStart);
 
   renderTurnBatch(renderTurns, false);
+  markConversationVisible();
+  statusText.textContent = 'Connected';
+  statusText.className = 'header-status connected';
+  if (conversationTiming) conversationTiming.syncedMs = performance.now() - conversationTiming.started;
 
   // If replay ends mid-way through an anonymous thought, let the first live
   // chunk continue the row that was just rendered. Any intervening replay
@@ -4995,17 +5172,21 @@ function flushReplay() {
   }
 
   // Show "load more" hint if there's older history
-  if (renderedTurnStart > 0) {
+  if (renderedTurnStart > 0 || olderHistoryAvailable) {
     showLoadMoreHint();
   }
 
   if (hadContent && !wasAtBottom) {
     // Reconnect while reading history: put the view back where it was
     // instead of yanking it to the bottom.
-    messagesEl.scrollTop = prevScrollTop;
+    const anchor = historyRestoreAnchor && Array.from(messagesEl.querySelectorAll('[data-history-anchor]'))
+      .find(el => el.dataset.historyAnchor === historyRestoreAnchor.key);
+    if (anchor) messagesEl.scrollTop += anchor.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top - historyRestoreAnchor.offset;
+    else messagesEl.scrollTop = prevScrollTop;
   } else {
     scrollToBottom();
   }
+  historyRestoreAnchor = null;
   if (historyLoad) {
     historyLoad.follow = (!hadContent || wasAtBottom) && !historyLoad.userScrolled;
     finishHistoryLayout(historyLoad);
@@ -5404,6 +5585,7 @@ function restoreDraft() {
 }
 
 function sendPrompt() {
+  if (replayMode) return;
   const text = promptEl.value;
   if ((!text.trim() && pendingImages.length === 0 && pendingRefs.length === 0) || !sessionId) return;
 
@@ -5430,6 +5612,7 @@ function sendPrompt() {
 }
 
 function sendPromptText(text, refs, images = null) {
+  if (replayMode) return;
   currentAgentMsg = null;
   const imgs = images === null ? pendingImages.splice(0) : images;
   renderAttachRow();
@@ -6091,6 +6274,9 @@ function makeSessionCard(s, name) {
 }
 
 function selectSession(session) {
+  rememberConversationPreview();
+  previewKey = previewIdentity(session);
+  conversationTiming = {started: performance.now(), firstVisibleMs: null, syncedMs: null};
   // Sheets and overlays belong to the chat being left; their pending requests die with them.
   closeModelPicker();
   resetDiffReview();
@@ -6130,6 +6316,7 @@ function selectSession(session) {
   }
 
   showChat();
+  restoreConversationPreview();
   connect(String(session.pid), session.machine);
 }
 
@@ -6146,6 +6333,9 @@ function showChat() {
 }
 
 function showOrrery() {
+  rememberConversationPreview();
+  previewKey = null;
+  resetOlderHistory();
   cancelHistoryLoad();
   // Leaving the chat ends its generating signal too: the socket below is
   // closed with reconnect disabled, so the disconnect path never clears it.

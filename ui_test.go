@@ -2014,7 +2014,7 @@ func TestReplayAnsweredPermissionDoesNotLookBusy(t *testing.T) {
 			flushReplay();
 			const card = messagesEl.querySelector('.msg.permission');
 			return {processing, resolved: !!card && card.classList.contains('resolved'),
-				buttons: card ? card.querySelectorAll('.perm-btn:not([disabled])').length : -1};
+				allButtons: messagesEl.querySelectorAll('.perm-btn:not([disabled])').length, buttons: card ? card.querySelectorAll('.perm-btn:not([disabled])').length : -1};
 		};
 		const answered = run([
 			{jsonrpc: '2.0', id: 0, result: {sessionId: 's1'}},
@@ -2031,7 +2031,10 @@ func TestReplayAnsweredPermissionDoesNotLookBusy(t *testing.T) {
 			upd({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Looking.'}}),
 			perm(8)
 		]);
-		return {answered, waiting};
+		const completed = run([perm(9), upd({sessionUpdate:'turn_complete'})]);
+        const completedResult = run([perm(10), {id:11,result:{stopReason:'end_turn'}}]);
+        const oldPlan = run([upd({sessionUpdate:'user_message_chunk',text:'plan'}), upd({sessionUpdate:'tool_call',toolCallId:'plan',kind:'switch_mode',status:'pending',rawInput:{plan:'Old plan'}}),upd({sessionUpdate:'turn_complete'})]);
+        return {answered, waiting, completed, completedResult, oldPlan};
 	})()`)
 	answered := state["answered"].(map[string]interface{})
 	waiting := state["waiting"].(map[string]interface{})
@@ -2041,6 +2044,13 @@ func TestReplayAnsweredPermissionDoesNotLookBusy(t *testing.T) {
 	if waiting["processing"] != true || waiting["resolved"] != false || waiting["buttons"].(float64) < 1 {
 		t.Fatalf("permission that ends the replay must stay interactive and busy, got %v", waiting)
 	}
+	for _, name := range []string{"completed", "completedResult", "oldPlan"} {
+		result := state[name].(map[string]interface{})
+		if result["allButtons"] != float64(0) || result["processing"] != false {
+			t.Fatalf("stale approval %s remains actionable: %v", name, result)
+		}
+	}
+
 }
 
 func TestAgentInitiatedActivityDoesNotLookBusy(t *testing.T) {
