@@ -813,12 +813,15 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
 .msg.tool {
   background: var(--bg0); border-left: 3px solid var(--yellow);
   border-radius: 4px 8px 8px 4px; padding: 8px 12px; max-width: 100%;
-  font-size: 13px; cursor: pointer; user-select: none;
-  -webkit-user-select: none;
+  font-size: 13px;
 }
 .msg.tool .tool-header {
   display: flex; align-items: flex-start; gap: 8px;
+  width: 100%; min-height: 44px; padding: 4px 0; border: 0;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
+.msg.tool .tool-header:focus-visible { outline: 2px solid var(--blue); outline-offset: 4px; }
+.msg.tool .tool-header:hover .tool-expand { color: var(--fg); }
 .msg.tool .tool-icon { font-size: 14px; flex-shrink: 0; }
 .msg.tool .tool-info { flex: 1; min-width: 0; }
 .msg.tool .tool-name {
@@ -838,8 +841,10 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   background: var(--bg-hard); border-radius: 6px;
   font-family: var(--mono); font-size: 11px;
   color: var(--fg); white-space: pre-wrap; max-height: 300px;
-  overflow-y: auto; line-height: 16px;
+  overflow-y: auto; line-height: 16px; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text;
 }
+.msg.tool .tool-exit, .msg.tool .tool-empty { color: var(--fg-dim); }
 .msg.tool .tool-separator {
   border: none; border-top: 1px solid var(--bg2); margin: 8px 0;
 }
@@ -3551,9 +3556,8 @@ function appendThoughtDelta(update, text) {
 }
 
 const TOOL_KIND_ICONS = {
-  read: '\uD83D\uDCD6', edit: '\u270F\uFE0F', delete: '\uD83D\uDDD1',
-  execute: '\uD83D\uDCBB', search: '\uD83D\uDD0D', fetch: '\uD83C\uDF10',
-  think: '\uD83D\uDCAD', switch_mode: '\uD83D\uDCCB', other: '\u2699'
+  read: '≡', edit: '±', delete: '−', execute: '›_', search: '⌕',
+  fetch: '↓', think: '…', switch_mode: '⇄', other: '·'
 };
 
 const LEGACY_TOOL_KINDS = {
@@ -3581,17 +3585,24 @@ function mergeToolUpdate(state, update) {
   const next = state || {
     id: '', kind: 'other', providerName: '', title: '?', status: '',
     rawInput: null, rawOutput: null, content: null, locations: null,
-    outputText: ''
+    outputText: '', outputIsSnapshot: false, terminalExit: null
   };
   if (update.toolCallId) next.id = update.toolCallId;
   if (update.kind || !state) next.kind = toolKind(update);
   const providerName = legacyToolName(update);
   if (providerName) next.providerName = providerName;
-  if (update.title || providerName || !state) next.title = toolName(update);
+  if (update.title || !state || next.title === '?') next.title = toolName(update);
   if (update.status) next.status = update.status;
   if (update.rawInput !== undefined) next.rawInput = update.rawInput;
   if (update.rawOutput !== undefined) next.rawOutput = update.rawOutput;
   if (update.locations !== undefined) next.locations = update.locations;
+
+  const meta = update._meta || {};
+  if (meta.terminal_info && meta.terminal_info.cwd) next.terminalCwd = meta.terminal_info.cwd;
+  if (meta.terminal_output && typeof meta.terminal_output.data === 'string') {
+    next.outputText += meta.terminal_output.data;
+  }
+  if (meta.terminal_exit) next.terminalExit = meta.terminal_exit;
 
   const output = toolOutputText(update);
   if (update.content !== undefined) {
@@ -3601,6 +3612,7 @@ function mergeToolUpdate(state, update) {
   }
   if (output && (update.sessionUpdate === 'tool_call_update' || update.rawOutput !== undefined)) {
     next.outputText = output;
+    next.outputIsSnapshot = true;
   }
   return next;
 }
@@ -3612,11 +3624,10 @@ function toolSubtitle(tool) {
   const located = content.find(c => c && c.path);
   if (located) return located.path;
   const params = tool.rawInput && typeof tool.rawInput === 'object' ? tool.rawInput : null;
-  if (!params) return '';
+  if (!params) return tool.terminalCwd || '';
   if (params.file_path || params.path) return params.file_path || params.path;
   if (params.description && params.command) return params.command;
-  if (params.cwd) return params.cwd;
-  return '';
+  return params.cwd || tool.terminalCwd || '';
 }
 
 function toolContentHtml(content) {
@@ -3659,6 +3670,7 @@ function legacyToolBodyHtml(tool) {
     return escHtml(preview);
   }
   const parts = [];
+  if (params.command) parts.push('$ ' + params.command);
   for (const [k, v] of Object.entries(params)) {
     if (k === 'file_path' || k === 'path' || k === 'command' ||
         k === 'description' || k === 'cwd') continue;
@@ -3674,7 +3686,14 @@ function toolBodyHtml(tool) {
     if (body) body += '<hr class="tool-separator">';
     body += escHtml(tool.outputText);
   }
-  return body;
+  if (tool.terminalExit) {
+    const exit = tool.terminalExit;
+    const status = exit.signal ? 'Signal: ' + exit.signal
+      : exit.exit_code != null ? 'Exit code: ' + exit.exit_code : 'Process finished';
+    body += '<div class="tool-exit">' + escHtml(status) + '</div>';
+  }
+  return body || '<span class="tool-empty">' +
+    (tool.status === 'completed' || tool.status === 'failed' ? 'No output.' : 'Waiting for output…') + '</span>';
 }
 
 function renderToolCard(toolEl) {
@@ -3701,7 +3720,8 @@ function renderToolCard(toolEl) {
   const subtitle = toolSubtitle(tool);
   if (subtitle) {
     if (!pathEl) {
-      pathEl = document.createElement('div');
+      pathEl = document.createElement('span');
+      pathEl.style.display = 'block';
       pathEl.className = 'tool-path';
       infoEl.appendChild(pathEl);
     }
@@ -3712,9 +3732,14 @@ function renderToolCard(toolEl) {
 
   const body = toolEl.querySelector('.tool-body');
   const bodyHtml = toolBodyHtml(tool);
-  body.innerHTML = bodyHtml;
-  renderDiagrams(body).catch(() => {});
-  toolEl.querySelector('.tool-hint').textContent = bodyHtml ? 'tap to view details' : 'tap to expand';
+  if (body._toolHtml !== bodyHtml) {
+    const scrollTop = body.scrollTop;
+    body.innerHTML = bodyHtml;
+    body._toolHtml = bodyHtml;
+    body.scrollTop = scrollTop;
+    renderDiagrams(body).catch(() => {});
+  }
+  toolEl.querySelector('.tool-hint').textContent = 'View details';
 }
 
 function makeToolMsg(tool) {
@@ -3722,23 +3747,56 @@ function makeToolMsg(tool) {
   d.className = 'msg tool';
   d.id = 'msg-' + (++msgIdCounter);
   d.innerHTML =
-    '<div class="tool-header">' +
+    '<button type="button" class="tool-header" aria-expanded="false" aria-controls="' + d.id + '-body">' +
       '<span class="tool-icon"></span>' +
-      '<div class="tool-info"><div class="tool-name"></div></div>' +
-      '<span class="tool-expand">&#9656;</span>' +
-    '</div>' +
-    '<div class="tool-body"></div>' +
+      '<span class="tool-info"><span class="tool-name"></span></span>' +
+      '<span class="tool-expand" aria-hidden="true">&#9656;</span>' +
+    '</button>' +
+    '<div class="tool-body" id="' + d.id + '-body"></div>' +
     '<div class="tool-hint"></div>';
   d._toolState = tool;
   renderToolCard(d);
-  d.onclick = () => d.classList.toggle('expanded');
+  d.querySelector('.tool-header').onclick = () => setToolExpanded(d, !d.classList.contains('expanded'));
   d.addEventListener('contextmenu', (e) => { e.preventDefault(); copyText(toolCopyText(d)); });
   return d;
+}
+
+function setToolExpanded(toolEl, expanded) {
+  toolEl.classList.toggle('expanded', expanded);
+  toolEl.querySelector('.tool-header').setAttribute('aria-expanded', String(expanded));
+  toolEl.querySelector('.tool-expand').textContent = expanded ? '▾' : '▸';
+}
+
+function registerToolMsg(el) {
+  if (!messagesEl._toolCalls) messagesEl._toolCalls = Object.create(null);
+  if (el._toolState.id) messagesEl._toolCalls[el._toolState.id] = el;
+}
+
+// A replay can contain tools outside the rendered page. Update their model
+// without adding a duplicate card or accidentally applying an ID to another tool.
+function applyToolUpdate(update) {
+  const id = update.toolCallId;
+  const el = id ? messagesEl._toolCalls?.[id] : messagesEl._lastTool;
+  if (el) {
+    updateToolMsg(el, update);
+    if (update.sessionUpdate === 'tool_call') messagesEl._lastTool = el;
+    return;
+  }
+  const turn = id && allReplayTurns.find(t => t.type === 'tool' && t.tool.id === id);
+  if (turn) {
+    mergeToolUpdate(turn.tool, update);
+    return;
+  }
+  if (id || update.sessionUpdate === 'tool_call') {
+    const added = addToolMsg(mergeToolUpdate(null, update));
+    if (update.sessionUpdate === 'tool_call') messagesEl._lastTool = added;
+  }
 }
 
 function addToolMsg(tool) {
   const d = makeToolMsg(tool);
   messagesEl.appendChild(d);
+  registerToolMsg(d);
   if (isAtBottom) scrollToBottom();
   return d;
 }
@@ -3918,7 +3976,7 @@ function addPlanApprovalButtons(toolEl) {
   btns.appendChild(rejectBtn);
 
   // Make card expanded by default so plan text and buttons are visible
-  toolEl.classList.add('expanded');
+  setToolExpanded(toolEl, true);
   toolEl.appendChild(btns);
 }
 
@@ -4434,6 +4492,32 @@ function finishRecentReplay() {
   flushReplay();
 }
 
+// History pages arrive newest first, and a long-running tool can straddle
+// exchanges. Enrich the newer model in place so its card and disclosure survive.
+function reconcileEarlierTools(turns) {
+  const newerTools = new Map(allReplayTurns.filter(t => t.type === 'tool' && t.tool.id)
+    .map(t => [t.tool.id, t.tool]));
+  return turns.filter(turn => {
+    if (turn.type !== 'tool' || !turn.tool.id) return true;
+    const earlier = turn.tool;
+    const el = messagesEl._toolCalls?.[earlier.id];
+    const newer = el?._toolState || newerTools.get(earlier.id);
+    if (!newer) return true;
+    for (const key of ['providerName', 'status', 'rawInput', 'rawOutput', 'content',
+                       'locations', 'terminalCwd', 'terminalExit']) {
+      if (newer[key] == null || newer[key] === '') newer[key] = earlier[key];
+    }
+    if (newer.title === '?') newer.title = earlier.title;
+    if (newer.kind === 'other') newer.kind = earlier.kind;
+    if (!newer.outputIsSnapshot) {
+      newer.outputText = earlier.outputText + newer.outputText;
+      newer.outputIsSnapshot = earlier.outputIsSnapshot;
+    }
+    if (el) renderToolCard(el);
+    return false;
+  });
+}
+
 function handleHistoryFrame(msg) {
   if (msg.method === 'acp-mobile/history_state') {
     olderHistoryAvailable = !!msg.params?.more;
@@ -4466,7 +4550,7 @@ function handleHistoryFrame(msg) {
     finishRecentReplay();
     return true;
   }
-  const {turns} = assembleReplay(olderHistoryBuffer, false);
+  const turns = reconcileEarlierTools(assembleReplay(olderHistoryBuffer, false).turns);
   olderHistoryBuffer = [];
   allReplayTurns = turns.concat(allReplayTurns);
   limitReplayImageMemory(allReplayTurns);
@@ -4486,7 +4570,7 @@ function clearMessages() {
   messagesEl.classList.remove('reconnecting');
   messagesEl.inert = false;
   messagesEl.innerHTML = '';
-  messagesEl._toolCalls = {};
+  messagesEl._toolCalls = Object.create(null);
   messagesEl._lastTool = null;
   allReplayTurns = [];
   renderedTurnStart = 0;
@@ -4744,7 +4828,24 @@ function toolOutputText(update) {
         }
       }
       if (update.rawOutput.result !== undefined || update.rawOutput.error !== undefined) {
-        try { return JSON.stringify(update.rawOutput, null, 2); } catch (_) { /* continue */ }
+        const {result, error} = update.rawOutput;
+        const parts = [];
+        if (result != null) {
+          // MCP wraps readable blocks in result.content. Keep unknown payloads
+          // inspectable rather than silently dropping them.
+          const content = result.content;
+          const readable = Array.isArray(content) && content.every(c =>
+            c && (typeof c.text === 'string' || typeof c.resource?.text === 'string'));
+          if (readable && content.length) {
+            parts.push(content.map(c => c.text ?? c.resource.text).join('\n'));
+            const {content: _, ...details} = result;
+            if (Object.keys(details).length) parts.push(JSON.stringify(details, null, 2));
+          } else {
+            parts.push(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+          }
+        }
+        if (error != null) parts.push(typeof error === 'string' ? error : JSON.stringify(error, null, 2));
+        if (parts.length) return parts.join('\n');
       }
     }
   }
@@ -4825,6 +4926,7 @@ function renderTurnBatch(turns, prepend) {
 function addToolMsgTo(parent, tool) {
   const d = makeToolMsg(tool);
   parent.appendChild(d);
+  registerToolMsg(d);
   return d;
 }
 
@@ -5136,6 +5238,8 @@ function flushReplay() {
   const hadContent = messagesEl.children.length > 0;
   const wasAtBottom = isAtBottom;
   const prevScrollTop = messagesEl.scrollTop;
+  const expandedTools = new Set(Array.from(messagesEl.querySelectorAll('.tool.expanded'))
+    .map(el => el._toolState?.id).filter(Boolean));
   clearMessages();
   allReplayTurns = turns;
   renderedTurnStart = Math.max(0, turns.length - INITIAL_TURNS);
@@ -5146,6 +5250,10 @@ function flushReplay() {
   const renderTurns = turns.slice(renderedTurnStart);
 
   renderTurnBatch(renderTurns, false);
+  for (const id of expandedTools) {
+    const el = messagesEl._toolCalls[id];
+    if (el) setToolExpanded(el, true);
+  }
   markConversationVisible();
   statusText.textContent = 'Connected';
   statusText.className = 'header-status connected';
@@ -5298,31 +5406,13 @@ function handleMessage(msg) {
       case 'tool_call': {
         currentAgentMsg = null;
         if (promptTurnOpen()) setProcessing(true);
-        const tcId = update.toolCallId;
-        // If we already have an element for this toolCallId, update it in place
-        const existing = tcId && messagesEl._toolCalls && messagesEl._toolCalls[tcId];
-        if (existing) {
-          updateToolMsg(existing, update);
-          messagesEl._lastTool = existing;
-        } else {
-          const el = addToolMsg(mergeToolUpdate(null, update));
-          messagesEl._lastTool = el;
-          if (tcId) {
-            if (!messagesEl._toolCalls) messagesEl._toolCalls = {};
-            messagesEl._toolCalls[tcId] = el;
-          }
-        }
+        applyToolUpdate(update);
         break;
       }
 
-      case 'tool_call_update': {
-        const tcuId = update.toolCallId;
-        const toolEl = (tcuId && messagesEl._toolCalls && messagesEl._toolCalls[tcuId]) || messagesEl._lastTool;
-        if (toolEl) {
-          updateToolMsg(toolEl, update);
-        }
+      case 'tool_call_update':
+        applyToolUpdate(update);
         break;
-      }
 
       case 'user_message_chunk':
         currentAgentMsg = null;

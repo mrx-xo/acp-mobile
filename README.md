@@ -24,6 +24,22 @@ recent first), and Machines. Machines groups live chats by their owning
 machine, using fleet display names. Pinned chats stay first within each
 group. Your selected view is remembered after reload.
 
+## Tool details
+
+Tool cards use the same renderer for Claude and Codex. Select the card header
+(or focus it and press Enter/Space) to expand details; output remains selectable
+without collapsing the card. Terminal streams include the command, accumulated
+output and exit status. MCP text results are shown directly; unknown structured
+results remain available as JSON.
+
+Replay and live updates match by tool ID, including tools in earlier history.
+Expanded cards stay open when the current conversation reconnects. The temporary
+cached preview remains read-only while its conversation is syncing.
+
+Run the deterministic browser regressions with
+`go test -run 'TestTool(Terminal|ReplayRoutes|MCP)' .`; they use synthetic
+Claude/Codex payloads and never send prompts to a live agent.
+
 ## Conversation loading
 
 Merged and deployed on 2026-12-12. The private production build preserves the
