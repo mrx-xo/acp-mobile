@@ -40,6 +40,20 @@
   --aqua: #8ec07c;      /* inline code (= markdown-inline-code-face) */
   --blue: #83a598;      /* paths */
   --purple: #d3869b;    /* links (= Emacs link face) */
+  /* Code roles mirror mr-x-code-colors.el and doom-gruvbox font-lock faces.
+     Keep these separate from UI/status colors. */
+  --code-bg: #141617;
+  --code-keyword: #fb4934;
+  --code-name: #83a598;
+  --code-reference: #ebdbb2;
+  --code-property: #e78a4e;
+  --code-function: #8ec07c;
+  --code-type: #fabd2f;
+  --code-string: #b8bb26;
+  --code-literal: #d3869b;
+  --code-comment: #928374;
+  --code-bracket: #d5c4a1;
+  --code-punctuation: #a89984;
   --h1: #fe8019;        /* = agent-shell's org-level remap (gruvbox accents) */
   --h2: #fabd2f;
   --h3: #8ec07c;
@@ -571,11 +585,17 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   min-width: 0; flex: 1; min-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: 13px; line-height: 18px; color: var(--fg); tab-size: 4;
 }
-.diff-code .tok-kw { color: var(--purple); }
-.diff-code .tok-fn { color: var(--yellow); }
-.diff-code .tok-str { color: var(--green); }
-.diff-code .tok-lit { color: var(--blue); }
-.diff-code .tok-cm { color: var(--fg-mute); font-style: italic; }
+:is(.diff-code, .tool-code) .tok-kw { color: var(--code-keyword); }
+:is(.diff-code, .tool-code) .tok-var { color: var(--code-name); }
+:is(.diff-code, .tool-code) .tok-ref { color: var(--code-reference); }
+:is(.diff-code, .tool-code) .tok-prop { color: var(--code-property); }
+:is(.diff-code, .tool-code) :is(.tok-fn, .tok-op) { color: var(--code-function); }
+:is(.diff-code, .tool-code) .tok-type { color: var(--code-type); }
+:is(.diff-code, .tool-code) .tok-str { color: var(--code-string); }
+:is(.diff-code, .tool-code) .tok-lit { color: var(--code-literal); }
+:is(.diff-code, .tool-code) .tok-cm { color: var(--code-comment); }
+:is(.diff-code, .tool-code) .tok-bracket { color: var(--code-bracket); }
+:is(.diff-code, .tool-code) .tok-punct { color: var(--code-punctuation); }
 .diff-empty { padding: 16px; font-size: 14px; color: var(--fg-mute); }
 #dr-nav {
   display: flex; gap: 16px; margin: 12px 16px; flex-shrink: 0;
@@ -854,16 +874,12 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
 .tool-fields { margin: 0; }
 .tool-field { margin-top: 10px; min-width: 0; }
 .tool-field:first-child { margin-top: 0; }
-.tool-field > dt { color: var(--yellow); overflow-wrap: anywhere; }
+.tool-field > dt { color: var(--code-name); overflow-wrap: anywhere; }
 .tool-field > dd { margin: 2px 0 0 12px; min-width: 0; }
 .tool-code { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 .tool-code code { font: inherit; }
-.tool-literal { color: var(--blue); }
-.tool-code .tok-kw { color: var(--purple); }
-.tool-code .tok-fn { color: var(--yellow); }
-.tool-code .tok-str { color: var(--green); }
-.tool-code .tok-lit { color: var(--blue); }
-.tool-code .tok-cm { color: var(--fg-dim); font-style: italic; }
+.tool-literal { color: var(--code-literal); }
+.tool-code:has([class^="tok-"]) { background: var(--code-bg); padding: 10px 12px; border-radius: 6px; }
 .tool-code.tool-removed { color: var(--red); }
 .tool-code.tool-added { color: var(--green); }
 .tool-exit { margin-top: 12px; }
@@ -9468,19 +9484,115 @@ const DIFF_KEYWORDS = {
 };
 DIFF_KEYWORDS.ts = DIFF_KEYWORDS.js + ' interface type enum implements readonly declare namespace keyof';
 const DIFF_COMMENTS = {
-  js: '\\/\\/.*|\\/\\*.*?\\*\\/|\\/\\*.*', ts: '\\/\\/.*|\\/\\*.*?\\*\\/|\\/\\*.*', go: '\\/\\/.*|\\/\\*.*?\\*\\/|\\/\\*.*',
-  css: '\\/\\*.*?\\*\\/|\\/\\*.*', py: '#.*', sh: '#.*', elisp: ';.*', html: '&lt;!--.*?--&gt;|&lt;!--.*',
+  js: '\\/\\/.*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)', ts: '\\/\\/.*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)', go: '\\/\\/.*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)',
+  css: '\\/\\*[\\s\\S]*?(?:\\*\\/|$)', py: '#.*', sh: '#.*', elisp: ';.*', html: '&lt;!--[\\s\\S]*?(?:--&gt;|$)',
 };
 const diffTokenizers = {};
 function diffLanguage(path) {
   const base = String(path || '').split('/').pop();
   const dot = base.lastIndexOf('.');
   if (dot <= 0) return /^(Makefile|Dockerfile)$/.test(base) ? 'sh' : 'text';
-  return DIFF_LANGUAGES[base.slice(dot + 1).toLowerCase()] || 'text';
+  const extension = base.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(DIFF_LANGUAGES, extension) ? DIFF_LANGUAGES[extension] : 'text';
 }
+
+// A lexical pass for explicit bindings and member access, not a scope/type
+// resolver. Unrecognized names retain the cream reference face. Comments and
+// strings are whole tokens, so their contents never become declarations.
+function classifyCodeTokens(tokens, lang, source) {
+  const code = tokens.filter(t => t.kind !== 'tok-cm');
+  const pairs = new Map(), stack = [];
+  for (let i = 0; i < code.length; i++) {
+    const t = code[i], prev = code[i - 1]?.text, next = code[i + 1]?.text;
+    if ('([{'.includes(t.text) && t.text.length === 1) stack.push(i);
+    if (')]}'.includes(t.text) && t.text.length === 1) {
+      const open = stack.pop();
+      if (open !== undefined && '([{'.indexOf(code[open].text) === ')]}'.indexOf(t.text)) pairs.set(open, i);
+    }
+    if (t.kind !== 'tok-ref' && t.kind !== 'tok-kw') continue;
+    if (prev === '.' || prev === '?.') {
+      t.kind = next === '(' ? 'tok-fn' : 'tok-prop';
+    } else if (t.kind === 'tok-ref') {
+      if (/^(class|interface|type|enum|extends|implements|new)$/.test(prev || '')) t.kind = 'tok-type';
+      else if (next === '(' || (lang === 'elisp' && prev === '(') || /^(defun|defmacro)$/.test(prev || '')) t.kind = 'tok-fn';
+      else if ((lang === 'py' && next === '=') || (lang === 'go' && next === ':=') ||
+               /^(defvar|defconst|defcustom|local|export)$/.test(prev || '') || next === '=&gt;') t.kind = 'tok-var';
+      else if (['js', 'ts'].includes(lang) && next === ':' && ['{', ','].includes(prev)) t.kind = 'tok-var';
+    }
+  }
+  // Variable declarations, including comma-separated and destructured bindings.
+  if (['js', 'ts', 'go'].includes(lang)) {
+    for (let i = 0; i < code.length; i++) {
+      if (code[i].kind !== 'tok-kw' || !['const', 'let', 'var'].includes(code[i].text)) continue;
+      let depth = 0, binding = true, type = false, defaultDepth = null;
+      const bindingBrackets = [];
+      for (let j = i + 1; j < code.length; j++) {
+        const t = code[j], prev = code[j - 1];
+        if (!depth && (t.text === ';' || /^(const|let|var|return|function|class)$/.test(t.text))) break;
+        if (!depth && j > i + 1 && /[\r\n]/.test(source.slice(prev.end, t.start)) &&
+            prev.kind !== 'tok-op' && ![',', ':'].includes(prev.text) && !['=', ':'].includes(t.text)) break;
+        // Skip balanced initializer expressions; nested declarations get their
+        // own pass instead of rescanning the same function body at every level.
+        if ((!binding || defaultDepth !== null) && pairs.has(j)) { j = pairs.get(j); continue; }
+        // A computed object key is an expression, not a newly bound name.
+        if (binding && t.text === '[' && bindingBrackets.at(-1) === '{' &&
+            ['{', ','].includes(prev.text) && pairs.has(j)) { j = pairs.get(j); continue; }
+        if (!depth && t.text === '=') { binding = false; type = false; }
+        if (!depth && t.text === ',') { binding = true; type = false; }
+        if (!depth && t.text === ':' && lang === 'ts') type = true;
+        if (binding && depth && t.text === '=' && defaultDepth === null) defaultDepth = depth;
+        if (t.text === ',' && depth === defaultDepth) defaultDepth = null;
+        if (binding && defaultDepth === null && t.kind === 'tok-ref') {
+          t.kind = type ? 'tok-type' : 'tok-var';
+          if (lang === 'go') type = true;
+        }
+        if (['(', '[', '{'].includes(t.text)) { depth++; bindingBrackets.push(t.text); }
+        if ([')', ']', '}'].includes(t.text)) {
+          if (!depth) break;
+          depth--; bindingBrackets.pop();
+          if (defaultDepth !== null && depth < defaultDepth) defaultDepth = null;
+        }
+      }
+    }
+  }
+  // Parameters are bindings only in a recognizable definition, never a call.
+  for (const [open, close] of pairs) {
+    if (code[open].text !== '(') continue;
+    const before = code[open - 1], after = code[close + 1]?.text;
+    const definition = before?.kind === 'tok-fn' &&
+      (/^(function|def|func)$/.test(code[open - 2]?.text || '') ||
+       (['js', 'ts'].includes(lang) && after === '{' && ['{', ',', ';', '}'].includes(code[open - 2]?.text)));
+    if (!definition && !(['js', 'ts'].includes(lang) && after === '=&gt;')) continue;
+    let depth = 0, binding = true, type = false, defaultDepth = null;
+    const bindingBrackets = [];
+    for (let j = open + 1; j < close; j++) {
+      const t = code[j];
+      if ((!binding || defaultDepth !== null) && pairs.has(j)) { j = pairs.get(j); continue; }
+      if (binding && t.text === '[' && bindingBrackets.at(-1) === '{' &&
+          ['{', ','].includes(code[j - 1]?.text) && pairs.has(j)) { j = pairs.get(j); continue; }
+      if (!depth && t.text === ',') { binding = true; type = false; }
+      if (!depth && t.text === '=') binding = false;
+      if (!depth && t.text === ':') type = true;
+      if (binding && depth && t.text === '=' && defaultDepth === null) defaultDepth = depth;
+      if (t.text === ',' && depth === defaultDepth) defaultDepth = null;
+      if (binding && defaultDepth === null && t.kind === 'tok-ref') {
+        t.kind = type ? 'tok-type' : 'tok-var';
+        if (lang === 'go') type = true;
+      }
+      if (['(', '[', '{'].includes(t.text)) { depth++; bindingBrackets.push(t.text); }
+      if ([')', ']', '}'].includes(t.text)) {
+        depth--; bindingBrackets.pop();
+        if (defaultDepth !== null && depth < defaultDepth) defaultDepth = null;
+      }
+    }
+  }
+}
+
 function diffTokenizer(lang) {
-  if (lang in diffTokenizers) return diffTokenizers[lang];
-  const rules = [['', '&(?:lt|gt|amp);']];
+  if (Object.hasOwn(diffTokenizers, lang)) return diffTokenizers[lang];
+  if (!['js', 'ts', 'go', 'py', 'sh', 'elisp', 'md', 'html', 'json', 'css'].includes(lang)) return escaped => escaped;
+  const semantic = ['js', 'ts', 'go', 'py', 'sh', 'elisp'].includes(lang);
+  const rules = [[semantic ? 'tok-op' : '', '&(?:lt|gt|amp);']];
   if (DIFF_COMMENTS[lang]) rules.push(['tok-cm', DIFF_COMMENTS[lang]]);
   const strings = '"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'|`[^`]*`';
   if (lang === 'md') {
@@ -9492,32 +9604,43 @@ function diffTokenizer(lang) {
     rules.push(['tok-kw', '&lt;\\/?[A-Za-z][\\w-]*|\\/?&gt;']);
     rules.push(['tok-fn', '[A-Za-z_:][\\w:.-]*(?==)']);
   } else if (lang === 'json') {
-    rules.push(['tok-fn', '"(?:[^"\\\\]|\\\\.)*"(?=\\s*:)']);
+    rules.push(['tok-var', '"(?:[^"\\\\]|\\\\.)*"(?=\\s*:)']);
     rules.push(['tok-str', '"(?:[^"\\\\]|\\\\.)*"']);
     rules.push(['tok-lit', '\\b(?:true|false|null)\\b|-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b']);
   } else if (lang === 'css') {
     rules.push(['tok-str', strings]);
     rules.push(['tok-kw', '@[a-z-]+|!important']);
-    rules.push(['tok-fn', '[a-z-]+(?=\\s*:)']);
+    rules.push(['tok-var', '[a-z-]+(?=\\s*:)']);
     rules.push(['tok-lit', '#[0-9a-fA-F]{3,8}\\b|\\b\\d+(?:\\.\\d+)?(?:px|em|rem|%|vh|vw|s|ms)?\\b']);
   } else if (lang !== 'text') {
     rules.push(['tok-str', strings]);
     if (DIFF_KEYWORDS[lang]) rules.push(['tok-kw', '(?<![\\w-])(?:' + DIFF_KEYWORDS[lang].split(' ').join('|') + ')(?![\\w-])']);
     rules.push(['tok-lit', '\\b(?:true|false|null|nil|None|True|False|undefined)\\b|\\b\\d+(?:\\.\\d+)?\\b']);
-    rules.push(['tok-fn', lang === 'elisp' ? '(?<=\\()[A-Za-z][\\w*+/<>=-]*' : '[A-Za-z_$][\\w$]*(?=\\()']);
+    rules.push(['tok-ref', lang === 'elisp' ? '[A-Za-z_$][\\w*+/<>=-]*' : '[A-Za-z_$][\\w$]*']);
+    rules.push(['tok-bracket', '[()\\[\\]{}]']);
+    rules.push(['tok-op', '\\?\\.|=&gt;|:=|[+*/%=!|^~?-]+']);
+    rules.push(['tok-punct', '[.,:;]']);
   }
   let tokenizer = null;
   try {
     const re = new RegExp(rules.map(r => '(' + r[1] + ')').join('|'), 'g');
-    tokenizer = escaped => escaped.replace(re, (...args) => {
-      const match = args[0];
-      for (let i = 0; i < rules.length; i++) {
-        if (args[i + 1] !== undefined) {
-          return rules[i][0] ? '<span class="' + rules[i][0] + '">' + match + '</span>' : match;
-        }
+    tokenizer = escaped => {
+      const tokens = [];
+      escaped.replace(re, (...args) => {
+        const start = args[args.length - 2];
+        const rule = rules.findIndex((_, i) => args[i + 1] !== undefined);
+        tokens.push({text:args[0], kind:rules[rule][0], start, end:start + args[0].length});
+        return args[0];
+      });
+      if (semantic) classifyCodeTokens(tokens, lang, escaped);
+      let cursor = 0, html = '';
+      for (const token of tokens) {
+        html += escaped.slice(cursor, token.start) + (token.kind
+          ? '<span class="' + token.kind + '">' + token.text + '</span>' : token.text);
+        cursor = token.end;
       }
-      return match;
-    });
+      return html + escaped.slice(cursor);
+    };
   } catch (_) {
     tokenizer = escaped => escaped; // an engine without lookbehind keeps plain text
   }

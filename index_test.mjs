@@ -1598,7 +1598,7 @@ test('diff review escapes code before highlighting it', () => {
   const {context} = loadDiffReview();
   const row = context.renderReviewLine({kind: 'added', new: 1, text: '<script>alert("x")</script> // c'}, 'js');
   assert.doesNotMatch(row, /<script>/);
-  assert.match(row, /&lt;script&gt;/);
+  assert.match(row.replace(/<[^>]*>/g, ''), /&lt;script&gt;/);
   assert.match(row, /<span class="tok-str">"x"<\/span>/);
   assert.match(row, /<span class="tok-cm">\/\/ c<\/span>/);
   assert.match(row, /<span class="tok-fn">alert<\/span>/);
@@ -1612,6 +1612,35 @@ test('diff review escapes code before highlighting it', () => {
   assert.equal(context.diffLanguage('src/app.tsx'), 'ts');
   assert.equal(context.diffLanguage('init.el'), 'elisp');
   assert.equal(context.diffLanguage('notes/plan'), 'text');
+});
+
+// Closest: the escaping case above protects source safety, not semantic roles.
+test('code colors distinguish declarations, references, properties and functions', () => {
+  const {context} = loadDiffReview();
+  const code = text => context.highlightCode(context.escHtml(text), 'ts');
+  const html = code('const total = user.items; let first = total, second = user.count;\nfunction load(id: string) { return user.fetch(id); }');
+  for (const name of ['total', 'first', 'second', 'id']) assert.match(html, new RegExp('<span class="tok-var">'+name+'</span>'));
+  assert.match(html, /<span class="tok-ref">total<\/span>/);
+  assert.match(html, /<span class="tok-ref">user<\/span>/);
+  assert.match(html, /<span class="tok-prop">items<\/span>/);
+  assert.match(html, /<span class="tok-fn">fetch<\/span>/);
+  assert.match(html, /<span class="tok-fn">load<\/span>/);
+  assert.match(html, /<span class="tok-type">string<\/span>/);
+  assert.match(code('user?.default; user.run (total)'), /<span class="tok-prop">default<\/span>/);
+  assert.match(code('const f = (value) => value.name'), /<span class="tok-var">value<\/span>/);
+  assert.match(code('const {name, count: size} = user;'), /<span class="tok-var">size<\/span>/);
+  assert.match(code('let value\nuse(value)'), /<span class="tok-ref">value<\/span>/);
+  assert.match(code('const {name = fallback, [key]: value} = user;'), /<span class="tok-ref">fallback<\/span>/);
+  assert.match(code('const {name = fallback, [key]: value} = user;'), /<span class="tok-ref">key<\/span>/);
+  assert.match(code('function f({name = fallback, [key]: value}) {}'), /<span class="tok-ref">fallback<\/span>/);
+  assert.match(code('function f({name = fallback, [key]: value}) {}'), /<span class="tok-ref">key<\/span>/);
+  assert.match(context.highlightCode('if check(value) { return value }', 'go'), /check<\/span><span class="tok-bracket">\(<\/span><span class="tok-ref">value<\/span>/);
+  assert.match(context.highlightCode('{"name":"value"}', 'json'), /<span class="tok-var">"name"<\/span>/);
+  assert.match(context.highlightCode('def load(path):\n    result = user.items\n    return result', 'py'), /<span class="tok-var">path<\/span>/);
+  assert.match(code('// const fake = user.name\nconst real = "user.name";'), /<span class="tok-cm">\/\/ const fake = user.name<\/span>/);
+  assert.match(code('/*\nconst fake = user.name;\n*/'), /^<span class="tok-cm">\/\*\nconst fake = user.name;\n\*\/<\/span>$/);
+  assert.match(context.highlightCode('var count int = value', 'go'), /<span class="tok-type">int<\/span>/);
+  assert.equal(context.highlightCode('const unknown = user.name', 'text'), 'const unknown = user.name');
 });
 
 test('diff review line-number preference defaults on and persists off', () => {

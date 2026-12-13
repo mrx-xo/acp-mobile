@@ -11,7 +11,7 @@ func TestToolOutputSyntaxHighlighting(t *testing.T) {
 	page := openComposerTestPage(t, 844, 844)
 	state := page.evalObject(t, "(() => {\n"+`
   clearMessages(); showChat();
-  const source = 'const greeting = "hello";\n// <script>unsafe()</script>\n';
+  const source = 'const greeting = format("hello");\n// <script>unsafe()</script>\n';
   const fence = String.fromCharCode(96).repeat(3);
   const cases = [
     {name:'Read source', kind:'read', rawInput:{file_path:'/workspace/example.ts'}, rawOutput:source, colored:true},
@@ -38,7 +38,11 @@ func TestToolOutputSyntaxHighlighting(t *testing.T) {
       intact:output.textContent.includes(source), once:output.textContent.split(source).length===2};
   });
   headerTitle.textContent='Syntax highlighting'; statusText.textContent='Connected'; messagesEl.scrollTop=0;
-  return {results,overflow:document.documentElement.scrollWidth>innerWidth};
+  const code=messagesEl.querySelector('.tool-output pre');
+  const colors=Object.fromEntries(['kw','fn','str','var','cm'].map(kind=>{
+    const token=code.querySelector('.tok-'+kind); return [kind,token?getComputedStyle(token).color:null];
+  }));
+  return {results,colors,background:getComputedStyle(code).backgroundColor,overflow:document.documentElement.scrollWidth>innerWidth};
 })()`)
 	for _, raw := range state["results"].([]interface{}) {
 		result := raw.(map[string]interface{})
@@ -48,6 +52,15 @@ func TestToolOutputSyntaxHighlighting(t *testing.T) {
 	}
 	if state["overflow"] != false {
 		t.Error("highlighted output overflows phone")
+	}
+	colors := state["colors"].(map[string]interface{})
+	for kind, want := range map[string]string{"kw": "rgb(251, 73, 52)", "fn": "rgb(142, 192, 124)", "str": "rgb(184, 187, 38)", "var": "rgb(131, 165, 152)", "cm": "rgb(146, 131, 116)"} {
+		if colors[kind] != want {
+			t.Errorf("Emacs %s color: got %v, want %s", kind, colors[kind], want)
+		}
+	}
+	if state["background"] != "rgb(20, 22, 23)" {
+		t.Errorf("code background: %v", state["background"])
 	}
 	saveUIShot(t, page, "tool-syntax-phone")
 	page.call(t, "Emulation.setDeviceMetricsOverride", map[string]interface{}{"width": 1200, "height": 844, "deviceScaleFactor": 1, "mobile": false})

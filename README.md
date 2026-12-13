@@ -52,6 +52,15 @@ with lines longer than 500 characters stay plain, retaining their complete text
 and original copy source. No highlighting
 library or extra network request is required.
 
+Tool code and diff syntax share the Emacs `mr-x-code-colors.el` palette:
+declarations/config keys blue, references cream, property reads orange,
+functions/operators aqua-green, keywords red, types yellow, strings green,
+and literals purple. Code blocks use the darker inset background. Token roles
+are recognized from local syntax, including common declarations, parameters,
+destructuring and member access; this is a lightweight lexical highlighter,
+not Emacs Tree-sitter or a language server. Ambiguous names retain the default
+reference color; a diff row cannot infer context from lines outside that row.
+
 Replay and live updates match by tool ID, including tools in earlier history.
 Expanded cards stay open when the current conversation reconnects. The temporary
 cached preview remains read-only while its conversation is syncing.
