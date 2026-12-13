@@ -26,7 +26,8 @@ group. Your selected view is remembered after reload.
 
 ## Tool details
 
-Merged and deployed on 2026-12-12; the private release retains the embedded reader.
+Tool card repairs and complete input/output formatting were merged and deployed
+on 2026-12-12; the private release retains the embedded reader.
 
 Tool cards use the same renderer for Claude and Codex. Select the card header
 (or focus it and press Enter/Space) to expand details; output remains selectable
