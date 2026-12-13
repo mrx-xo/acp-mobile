@@ -1,5 +1,5 @@
 # Snappy conversation opening
-Status: implemented and tested; awaiting integration. Owner: acp-mobile replay bridge and chat UI.
+Status: deployed 2026-12-12; retained as design rationale and verification constraints. Owner: acp-mobile replay bridge and chat UI.
 
 Opening a recently visited chat should show its last visible transcript immediately, then replace it with authoritative current history. First opens should transfer recent exchanges rather than the whole transcript. Existing history remains accessible on demand. Permissions and sending remain disabled until replay confirms current state.
 

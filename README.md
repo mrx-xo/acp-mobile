@@ -26,6 +26,9 @@ group. Your selected view is remembered after reload.
 
 ## Conversation loading
 
+Merged and deployed on 2026-12-12. The private production build preserves the
+embedded reader; the Occult README owns its exact release pin and rollback.
+
 The recent-history protocol is opt-in (`/ws?history=recent`). It sends session
 metadata and the latest four user exchanges first; `Load earlier messages`
 fetches older exchanges on the same connection. Old clients and fleet peers
