@@ -131,7 +131,8 @@ func renderIndexPage(nonce, origin string) []byte {
 	return bytes.Replace(page, []byte(`"__OCCULT_ORIGIN__"`), encoded, 1)
 }
 
-var validBufferName = regexp.MustCompile(`^[\w\s.\-@<>/()]+$`)
+// Major Pane appends ": title" to live agent-shell buffer names.
+var validBufferName = regexp.MustCompile(`^[\w\s.:\-@<>/()]+$`)
 
 // --- Configuration ---
 

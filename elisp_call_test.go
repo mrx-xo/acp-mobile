@@ -102,15 +102,26 @@ func TestPushHandlerReportsState(t *testing.T) {
 	}
 }
 
-func TestKillHandlerNilIsNotFound(t *testing.T) {
-	argsFile := installFakeEmacsclient(t, "nil")
-	rec := postJSON(t, handleKill, `{"bufferName":"Claude Agent @ x"}`)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	args, _ := os.ReadFile(argsFile)
-	if !strings.Contains(string(args), `(meta-agent-shell-close-session "Claude Agent @ x")`) {
-		t.Fatalf("emacsclient args = %q", args)
+// Extends the existing nil/not-found contract with a successful titled chat:
+// the name must reach Emacs unchanged before either result can be handled.
+func TestKillHandlerResult(t *testing.T) {
+	for _, tc := range []struct {
+		reply  string
+		status int
+	}{
+		{"nil", http.StatusNotFound}, {"t", http.StatusOK},
+	} {
+		t.Run(tc.reply, func(t *testing.T) {
+			argsFile := installFakeEmacsclient(t, tc.reply)
+			rec := postJSON(t, handleKill, `{"bufferName":"Codex @ x: test chat"}`)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+			}
+			args, _ := os.ReadFile(argsFile)
+			if !strings.Contains(string(args), `(meta-agent-shell-close-session "Codex @ x: test chat")`) {
+				t.Fatalf("emacsclient args = %q", args)
+			}
+		})
 	}
 }
 

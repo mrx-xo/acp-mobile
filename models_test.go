@@ -21,6 +21,16 @@ func TestModelHandlersArmoredReplies(t *testing.T) {
 			`(syzygy-models-json "Claude Agent @ x<2>")`, http.StatusOK,
 		},
 		{
+			"titled-list", "/api/models", `{"bufferName":"Codex @ x: model picker<2>"}`,
+			`{"current":"one","models":[{"id":"two","name":"Two","description":""}]}`,
+			`(syzygy-models-json "Codex @ x: model picker<2>")`, http.StatusOK,
+		},
+		{
+			"titled-set", "/api/model", `{"bufferName":"Codex @ x: model picker<2>","modelId":"two"}`,
+			`{"ok":true,"current":"two"}`,
+			`(syzygy-model-set-json "Codex @ x: model picker<2>" "two")`, http.StatusOK,
+		},
+		{
 			"empty", "/api/models", `{"bufferName":"Claude Agent @ x<2>"}`,
 			`{"current":"","models":[]}`,
 			`(syzygy-models-json "Claude Agent @ x<2>")`, http.StatusOK,
