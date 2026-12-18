@@ -2415,6 +2415,7 @@ const BUILD_ID = '__BUILD_ID__';
 // plain links.  The server replaces the quoted placeholder with a
 // JSON-encoded string; a page served without that (tests) stays off.
 const OCCULT_ORIGIN = (o => /^https?:\/\/[^\s]+$/.test(o) ? o : '')("__OCCULT_ORIGIN__");
+const STAGE_ORIGIN = (o => /^https?:\/\/[^\s]+$/.test(o) ? o : '')("__STAGE_ORIGIN__");
 
 let ws, nextId = 100, sessionId = null;
 let currentAgentMsg = null;
@@ -2951,7 +2952,8 @@ function renderMarkdown(text) {
       var safeUrl = url.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       // Pull request links are marked for the Occult handoff (see below).
       var prLink = OCCULT_ORIGIN && isOccultPrLink(url) ? ' data-pr-link' : '';
-      return '<a href="' + safeUrl + '" target="_blank" rel="noopener"' + prLink + '>' + text + '</a>';
+      var stageLink = STAGE_ORIGIN && isStageLink(unescHtml(url)) ? ' data-stage-link' : '';
+      return '<a href="' + safeUrl + '" target="_blank" rel="noopener"' + prLink + stageLink + '>' + text + '</a>';
     }
     if (typeof OCCULT_ORIGIN !== 'undefined' && OCCULT_ORIGIN) {
       const path = occultFilePath(unescHtml(url));
@@ -2961,6 +2963,14 @@ function renderMarkdown(text) {
       }
     }
     return text + ' (' + url + ')';
+  });
+
+  // agent-show also prints addresses alone on a line. Make those exact Stage
+  // addresses tappable without turning code examples into handoff controls.
+  html = html.replace(/(^|\n)(https?:\/\/[^\s<>]+)(?=\n|$)/g, (match, prefix, url, offset, source) => {
+    if (!isStageLink(unescHtml(url)) || source.lastIndexOf('<code>', offset) > source.lastIndexOf('</code>', offset)) return match;
+    const safeUrl = url.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    return prefix + '<a href="' + safeUrl + '" target="_blank" rel="noopener" data-stage-link>' + url + '</a>';
   });
 
   // Lists. Items are tagged with their kind before any wrapping so a run
@@ -4224,6 +4234,67 @@ function occultFilePath(destination) {
   if (!path || /[\x00-\x1f\x7f<>"\\]/.test(path) || path.startsWith('//') || path.includes(':')) return '';
   return /^(?:\/|~\/|\.\.?\/)/.test(path) || /^[^?#]+\.[a-z0-9]+$/i.test(path) ? path : '';
 }
+
+// Only exact Stage show/view addresses participate; ordinary URLs stay links.
+function isStageLink(value) {
+  if (!STAGE_ORIGIN || typeof value !== 'string' || value.length > 2048 || /[\s\\]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.pathname !== '/' || url.search) return false;
+    if (![STAGE_ORIGIN, 'http://127.0.0.1:8795', 'http://localhost:8795'].includes(url.origin)) return false;
+    const params = new URLSearchParams(url.hash.slice(1));
+    if ([...params.keys()].some(key => !['show', 'view'].includes(key))) return false;
+    return params.getAll('show').length === 1 && /^[a-zA-Z0-9_-]{1,200}$/.test(params.get('show')) &&
+      params.getAll('view').length <= 1 && (!params.has('view') || /^[^\x00-\x20\x7f]{1,200}$/.test(params.get('view')));
+  } catch (_) { return false; }
+}
+
+let stageHandoffBusy = false;
+async function handOffStageLink(anchor) {
+  const url = new URL(anchor.href);
+  const fallback = document.createElement('a');
+  fallback.href = STAGE_ORIGIN + '/' + url.hash;
+  fallback.target = '_blank';
+  fallback.rel = 'noopener';
+  fallback.className = 'toast-action';
+  fallback.textContent = '\u2197';
+  fallback.title = 'Open Stage in browser';
+  fallback.setAttribute('aria-label', fallback.title);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(STAGE_ORIGIN + '/api/handoff', {
+      method: 'POST', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: STAGE_ORIGIN + '/' + url.hash}), signal: controller.signal
+    });
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.accepted === true && Number.isFinite(body.notified)) {
+      showToast(body.notified > 0 ? 'Sent to Stage' : 'Sent. Open Stage to view');
+    } else {
+      const missing = body?.error?.code === 'not_found';
+      showToast(missing ? 'Stage preview is no longer available' : 'Stage unavailable', fallback);
+    }
+  } catch (_) {
+    showToast('Stage unavailable', fallback);
+  } finally {
+    clearTimeout(timer);
+    stageHandoffBusy = false;
+  }
+}
+
+document.addEventListener('click', (event) => {
+  if (!STAGE_ORIGIN || event.defaultPrevented || event.button !== 0 ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+  const anchor = target?.closest('a[data-stage-link]');
+  if (!anchor || !isStageLink(anchor.href)) return;
+  event.preventDefault();
+  if (stageHandoffBusy) { showToast('Still sending to Stage…'); return; }
+  stageHandoffBusy = true;
+  showToast('Sending to Stage…');
+  handOffStageLink(anchor);
+});
 
 // --- Occult handoff for pull request links ---
 

@@ -99,18 +99,19 @@ func (f *fakeOccult) reply(status int, body string) func(http.ResponseWriter, *h
 
 // prLinkPage serves the real page (placeholders filled, real CSP) so the
 // browser enforces both the CSP and CORS exactly as in production.
-func newPRLinkPage(t *testing.T, occultFor func(pageOrigin string) (*fakeOccult, string)) (*chromePage, *fakeOccult) {
+func newPRLinkPage(t *testing.T, occultFor func(pageOrigin string) (*fakeOccult, string), stageMode ...bool) (*chromePage, *fakeOccult) {
 	t.Helper()
 	var origin string
+	var stage string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", cspHeaderFor("testnonce", origin))
+		w.Header().Set("Content-Security-Policy", cspHeaderFor("testnonce", origin, stage))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(renderIndexPage("testnonce", origin))
+		_, _ = w.Write(renderIndexPage("testnonce", origin, stage))
 	})
 	mux.HandleFunc("/assets/", handleAsset)
 	mux.Handle("/fonts/", http.FileServerFS(fontsFS))
@@ -120,6 +121,9 @@ func newPRLinkPage(t *testing.T, occultFor func(pageOrigin string) (*fakeOccult,
 	pageOrigin := "http://" + server.Listener.Addr().String()
 	fake, configured := occultFor(pageOrigin)
 	origin = configured
+	if len(stageMode) > 0 && stageMode[0] {
+		stage, origin = configured, ""
+	}
 	server.Start()
 	t.Cleanup(server.Close)
 	page := openChromePage(t, server.URL)
@@ -577,7 +581,9 @@ func TestFileLinkMarkupAndFailures(t *testing.T) {
 		}
 	}
 	showPRLink(t, page, "[`Plan`](docs/plan%20%26%20notes.md)")
- if page.eval(t, `document.querySelector('a[data-file-link]')?.textContent`) != "Plan" {t.Fatal("inline-code link label was broken")}
+	if page.eval(t, `document.querySelector('a[data-file-link]')?.textContent`) != "Plan" {
+		t.Fatal("inline-code link label was broken")
+	}
 	clickLink(t, page, "a[data-file-link]", 0)
 	waitToast(t, page, "File not found")
 	if fake.posts[0].body["path"] != "docs/plan & notes.md" {

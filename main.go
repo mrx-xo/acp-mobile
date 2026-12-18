@@ -58,17 +58,25 @@ var assetsFS embed.FS
 // navigator.serviceWorker.register('/sw.js') through a nonce-only
 // script-src (the worker fetch falls back to script-src otherwise).
 func cspHeader(nonce string) string {
-	return cspHeaderFor(nonce, occultOrigin)
+	return cspHeaderFor(nonce, occultOrigin, stageOrigin)
 }
 
 // cspHeaderFor is cspHeader with the Occult origin made explicit.  An empty
 // origin leaves the policy exactly as it was.  With one, connect-src is
 // added: it replaces the default-src fallback for fetch, WebSocket and
 // EventSource, so 'self' is repeated to keep the app's own sockets working.
-func cspHeaderFor(nonce, origin string) string {
+func cspHeaderFor(nonce string, origins ...string) string {
 	csp := fmt.Sprintf("default-src 'self'; img-src 'self' data: blob:; script-src 'nonce-%s'; worker-src 'self'; manifest-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'", nonce)
-	if origin != "" {
-		csp += "; connect-src 'self' " + origin
+	seen := map[string]bool{}
+	for _, origin := range origins {
+		if origin == "" || seen[origin] {
+			continue
+		}
+		if len(seen) == 0 {
+			csp += "; connect-src 'self'"
+		}
+		csp += " " + origin
+		seen[origin] = true
 	}
 	return csp
 }
@@ -77,6 +85,21 @@ func cspHeaderFor(nonce, origin string) string {
 // startup from SYZYGY_OCCULT_ORIGIN.  Empty means the pull request handoff
 // is off.
 var occultOrigin string
+
+// stageOrigin enables the optional installed Stage preview handoff.
+var stageOrigin string
+
+func initStageOrigin() {
+	stageOrigin = ""
+	if raw := os.Getenv("SYZYGY_STAGE_ORIGIN"); raw != "" {
+		origin, err := parseOccultOrigin(raw)
+		if err != nil {
+			log.Printf("SYZYGY_STAGE_ORIGIN ignored, Stage handoff disabled: %v", err)
+			return
+		}
+		stageOrigin = origin
+	}
+}
 
 var occultOriginPattern = regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?|http://(127\.0\.0\.1|localhost):[0-9]{1,5})$`)
 
@@ -125,11 +148,17 @@ func initOccultOrigin() {
 
 // renderIndexPage fills the server-side placeholders of index.html.  The
 // origin is JSON-encoded into a script string literal, never concatenated.
-func renderIndexPage(nonce, origin string) []byte {
+func renderIndexPage(nonce, origin string, stageOrigins ...string) []byte {
 	encoded, _ := json.Marshal(origin)
 	page := bytes.Replace(indexHTML, []byte("__CSP_NONCE__"), []byte(nonce), 1)
 	page = bytes.Replace(page, []byte("__BUILD_ID__"), []byte(buildID), 1)
-	return bytes.Replace(page, []byte(`"__OCCULT_ORIGIN__"`), encoded, 1)
+	page = bytes.Replace(page, []byte(`"__OCCULT_ORIGIN__"`), encoded, 1)
+	stage := ""
+	if len(stageOrigins) > 0 {
+		stage = stageOrigins[0]
+	}
+	encoded, _ = json.Marshal(stage)
+	return bytes.Replace(page, []byte(`"__STAGE_ORIGIN__"`), encoded, 1)
 }
 
 // Buffer names are opaque identities, including user-authored titles.
@@ -367,6 +396,7 @@ var testMode bool
 func main() {
 	appConfig = loadConfig()
 	initOccultOrigin()
+	initStageOrigin()
 	fleet.self = localMachineID()
 	reloadFleet()
 	installFleetReload()
@@ -406,7 +436,7 @@ func main() {
 		w.Header().Set("Content-Security-Policy", cspHeader(nonce))
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(renderIndexPage(nonce, occultOrigin))
+		w.Write(renderIndexPage(nonce, occultOrigin, stageOrigin))
 	})
 
 	mux.Handle("/ws", &websocket.Server{

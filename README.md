@@ -255,3 +255,27 @@ accepted; Marcos confirmed the installed-app file-link flow on his iPhone on
 2026-12-12.
 The Occult README owns setup, read-root
 permissions, troubleshooting and completed physical-phone acceptance.
+
+## Stage preview links
+
+The optional `SYZYGY_STAGE_ORIGIN` environment setting enables handoff to the
+installed Stage app, independently of Occult. Use Stage's exact HTTPS origin
+without a path, query or fragment (loopback HTTP with an explicit port is
+accepted for isolated development).
+
+An agent's Markdown Stage link, or a Stage address alone on a line, becomes
+tappable. A tap queues the exact show revision and named view and requests a
+Stage notification. Tap that banner to open the installed Stage app. If no
+notification is delivered, the toast says to open Stage manually. Code examples
+and modified clicks keep their existing behavior. Loopback Stage addresses on
+port 8795 are translated to the configured origin so the phone never tries to
+connect to its own loopback interface. Invalid or unrelated URLs are unchanged.
+
+Stage must deploy its matching handoff implementation, allow Syzygy's origin,
+and have notifications enabled on the intended phone. Its `RUNBOOK.md`,
+"Preview handoff from Syzygy", owns server setup, the bell control, expiry,
+storage, recovery, and physical-device acceptance. No new Syzygy notification
+subscription is needed. Remove `SYZYGY_STAGE_ORIGIN` to disable this integration.
+
+Status: implemented on `feat/stage-handoff`; deployment and physical phone
+acceptance pending. Preserve the deployed private reader when making the release.
