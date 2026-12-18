@@ -615,7 +615,7 @@ func TestNewChatPhotosSendAsFirstPromptAndTouchStartLaunches(t *testing.T) {
   const dt=new DataTransfer();dt.items.add(new File([blob],'shot.png',{type:'image/png'}));
   const input=spEl('attach-input');input.files=dt.files;input.dispatchEvent(new Event('change'));
   for(let i=0;i<100&&!spImages.length;i++)await new Promise(r=>setTimeout(r,10));
-  const attached={chips:document.querySelectorAll('#sp-attach-row .attach-chip').length,row:!spEl('attach-row').hidden,label:spEl('attach').textContent};
+  const attached={chips:document.querySelectorAll('#sp-attach-row .attach-chip').length,row:!spEl('attach-row').hidden,label:spEl('attach').getAttribute('aria-label')};
   pendingImages=[{data:'other-chat-photo',mimeType:'image/png',thumb:''}];
   window.__spawn=null;window.__spawnCount=0;const orig=fetch;window.fetch=async(url,opts)=>{if(url.endsWith('/api/spawn')){window.__spawn=JSON.parse(opts.body);window.__spawnCount++;}return orig(url,opts)};
   window.__ws=[];

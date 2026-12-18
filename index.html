@@ -1556,11 +1556,12 @@ input, textarea, #fbv-content, .msg, .msg *,
 #sp-customize[aria-expanded=true] img, #sp-name-toggle[aria-expanded=true] img { transform:rotate(90deg); }
 #sp-prompt { display:flex; flex-direction:column; gap:12px; height:100%; }
 #sp-summary { border:1px solid var(--bg2); border-radius:12px; padding:12px 14px; background:var(--bg1); min-height:64px; }
-#sp-prompt #sp-task { flex:1; min-height:160px; resize:none; }
+#sp-composer { display:flex; align-items:flex-end; gap:8px; flex:1; min-height:160px; }
+#sp-prompt #sp-task { flex:1; min-width:0; height:100%; min-height:160px; resize:none; }
 #sp-go { color:var(--bg0); font-size:15px; font-weight:700; }
 #sp-attach-row { display:flex; gap:10px; padding-top:6px; overflow-x:auto; -webkit-overflow-scrolling:touch; flex-shrink:0; }
 #sp-attach-row[hidden] { display:none; }
-#sp-attach .sp-attach-plus { width:20px; text-align:center; color:var(--orange); font-size:22px; line-height:1; }
+#sp-attach:disabled { opacity:.45; }
 #sp-go[aria-busy=true] { animation:sp-pulse 1s ease-in-out infinite alternate; }
 @media(prefers-reduced-motion:reduce) { #sp-go[aria-busy=true] { animation:none; } #sp-customize img, #sp-name-toggle img { transition:none; } }
 #sp-next { width:100%; height:52px; border:1px solid var(--bg2); border-radius:12px; background:var(--bg1); color:var(--fg); font-size:15px; }
@@ -1638,7 +1639,7 @@ input, textarea, #fbv-content, .msg, .msg *,
   border: none; font-size: 12px; font-weight: 700; line-height: 1;
   cursor: pointer; padding: 0;
 }
-#attach-btn {
+#attach-btn, #sp-attach {
   background: var(--bg1); border: 1px solid transparent; border-radius: 12px;
   color: var(--orange); font-size: 24px; font-weight: 400;
   min-width: 44px; min-height: 44px; cursor: pointer; flex-shrink: 0;
@@ -1646,7 +1647,7 @@ input, textarea, #fbv-content, .msg, .msg *,
   transition: background 0.15s ease, color 0.15s ease,
     border-color 0.15s ease, transform 0.19s ease-out, box-shadow 0.15s ease;
 }
-#attach-btn:active { opacity: 0.7; transform: scale(0.96); }
+#attach-btn:active, #sp-attach:active { opacity: 0.7; transform: scale(0.96); }
 #attach-btn.ref-ready {
   background: var(--orange); border-color: var(--orange); color: var(--bg-hard);
   font-size: 20px; font-weight: 700;
@@ -2042,9 +2043,11 @@ input, textarea, #fbv-content, .msg, .msg *,
     <div id="sp-prompt" hidden>
       <button id="sp-summary" class="sp-row" aria-label="Change agent and settings"></button>
       <p id="sp-blocked-reason" class="sp-note" role="status" hidden></p>
-      <textarea id="sp-task" aria-label="First message" placeholder="What are we working on?"></textarea>
+      <div id="sp-composer">
+        <button id="sp-attach" type="button" aria-label="Attach photos" title="Attach photos">+</button>
+        <textarea id="sp-task" aria-label="First message" placeholder="What are we working on?"></textarea>
+      </div>
       <div id="sp-attach-row" hidden></div>
-      <button id="sp-attach" class="sp-row" aria-label="Attach photos"></button>
       <input type="file" id="sp-attach-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>
       <button id="sp-name-toggle" class="sp-row" aria-expanded="false" aria-controls="sp-name"></button>
       <input id="sp-name" aria-label="Chat name" placeholder="e.g. New chat redesign" autocapitalize="off" hidden>
@@ -7012,9 +7015,11 @@ function renderSpawnAttachments(locked) {
     chip.append(im,x); row.appendChild(chip);
   });
   const attach=spEl('attach');
-  spRowContent(attach,'Attach photos',spImages.length ? spImages.length+' attached' : 'optional',null);
-  const plus=document.createElement('span'); plus.className='sp-attach-plus'; plus.setAttribute('aria-hidden','true'); plus.textContent='+';
-  attach.prepend(plus); attach.disabled=locked || spImagesLoading > 0;
+  const loading=spImagesLoading > 0;
+  const label=loading ? 'Preparing photos…' : 'Attach photos'+(spImages.length ? ' ('+spImages.length+' attached)' : '');
+  attach.textContent=loading ? '…' : '+';
+  attach.setAttribute('aria-label',label); attach.title=label;
+  attach.setAttribute('aria-busy',String(loading)); attach.disabled=locked || loading;
 }
 function renderSpawnStep() {
   const locked=spBusy || !!spRecoveryBuffer;
