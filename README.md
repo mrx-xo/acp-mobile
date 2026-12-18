@@ -122,7 +122,8 @@ and agent messages, including highlighted search matches and rendered Markdown.
 
 New chat opens a Home, Project, Agent, Prompt stepper. Home remembers pinned
 and recent launch combinations; reopening an unfinished draft resumes its step.
-On Prompt, use `Attach photos` to add or remove images before starting. A
+On Prompt, use the `+` button to the left of the message field to attach photos;
+remove selected images with their thumbnail controls before starting. A
 single touch on `Start` dismisses the keyboard and launches the chat.
 Photos are sent with the first message once the new chat connects. Photos
 are held in page memory, so reloading before delivery loses the attachments
