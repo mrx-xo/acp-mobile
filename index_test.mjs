@@ -1764,3 +1764,22 @@ test('openSpawnedSession opens only a chat on the named machine', () => {
   assert.deepEqual(selected, [peer]);
   assert.equal(before, 1);
 });
+
+// Closest: header browser tests. This independently protects the project
+// fallback used when no cwd is available, without starting another browser.
+test('buffer name parsing excludes conversation titles from projects', () => {
+  const source = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const start = source.indexOf('function parseBufferName(');
+  const end = source.indexOf('\nfunction updateChatHeader', start);
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(start, end), context);
+  for (const [name, project, ordinal] of [
+    ['Claude Agent @ project<2>', 'project', '2'],
+    ['Codex @ project<2>: fix: title', 'project', '2'],
+    ['Claude @ project: title<3>', 'project', ''],
+  ]) {
+    const parsed = context.parseBufferName(name);
+    assert.equal(parsed.project, project);
+    assert.equal(parsed.ordinal, ordinal);
+  }
+});

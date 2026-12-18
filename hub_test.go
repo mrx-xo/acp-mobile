@@ -383,6 +383,8 @@ func TestProjectFromBufferName(t *testing.T) {
 		"Claude Agent @ studio-bridge<2>": "studio-bridge",
 		"Codex B Agent @ .dotfiles":       ".dotfiles",
 		"Claude Agent":                    "",
+		"Codex @ project<2>: fix: title":  "project",
+		"Claude @ project: title<3>":      "project",
 		"":                                "",
 	} {
 		if got := projectFromBufferName(name); got != want {

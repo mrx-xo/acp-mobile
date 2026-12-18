@@ -91,7 +91,7 @@ func TestRemoteMachineActionsAreForwarded(t *testing.T) {
 func TestRemoteMachineGuardPassesLocalRequests(t *testing.T) {
 	installFakeEmacsclient(t, "nil")
 	withFleetFixture(t, "mrx")
-	for _, body := range []string{`{"bufferName":"bad;name"}`, `{"bufferName":"bad;name","machine":"mrx"}`} {
+	for _, body := range []string{`{"bufferName":"bad\nname"}`, `{"bufferName":"bad\nname","machine":"mrx"}`} {
 		rec := httptest.NewRecorder()
 		fleetRoute(handleKill)(rec, httptest.NewRequest("POST", "/api/kill", strings.NewReader(body)))
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid buffer name") {

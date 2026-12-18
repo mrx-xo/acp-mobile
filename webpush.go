@@ -270,7 +270,7 @@ func handleNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName == "" || !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName == "" || !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -580,11 +580,11 @@ func handlePresence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName != "" && !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName != "" && !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
-	if req.Read != "" && !validBufferName.MatchString(req.Read) {
+	if req.Read != "" && !validSessionBufferName(req.Read) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}

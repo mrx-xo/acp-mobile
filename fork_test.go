@@ -133,8 +133,8 @@ func TestForkRejectsInvalidBufferName(t *testing.T) {
 	}{
 		{
 			name:       "invalid",
-			bufferName: `evil"(kill-emacs)`,
-			body:       `{"bufferName":"evil\"(kill-emacs)"}`,
+			bufferName: "bad\nname",
+			body:       `{"bufferName":"bad\nname"}`,
 		},
 		{
 			name:       "empty",

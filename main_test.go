@@ -1956,3 +1956,18 @@ func TestRenderIndexPageEncodesOccultOrigin(t *testing.T) {
 		t.Fatal("page without an origin still has the placeholder or an origin")
 	}
 }
+
+// Closest: spawn and handler invalid-input cases. The shared name boundary
+// must also bound length and reject controls while preserving titled names.
+func TestSessionBufferNameBoundary(t *testing.T) {
+	for _, name := range []string{"", "a\nb", "a\rb", "a\tb", "a\x00b", "a\x7fb", "a\u0085b", strings.Repeat("a", 513)} {
+		if validSessionBufferName(name) {
+			t.Errorf("accepted invalid name %q", name)
+		}
+	}
+	for _, name := range []string{strings.Repeat("a", 512), "Codex @ café: Jo’s [task] & \"quote\"", `evil"(kill-emacs)`} {
+		if !validSessionBufferName(name) {
+			t.Errorf("rejected name %q", name)
+		}
+	}
+}

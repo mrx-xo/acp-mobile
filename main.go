@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/websocket"
 )
@@ -131,8 +132,12 @@ func renderIndexPage(nonce, origin string) []byte {
 	return bytes.Replace(page, []byte(`"__OCCULT_ORIGIN__"`), encoded, 1)
 }
 
-// Major Pane appends ": title" to live agent-shell buffer names.
-var validBufferName = regexp.MustCompile(`^[\w\s.:\-@<>/()]+$`)
+// Buffer names are opaque identities, including user-authored titles.
+// elispStr/elispB64 handle quoting; an ASCII allowlist rejects valid chats.
+func validSessionBufferName(name string) bool {
+	return name != "" && len(name) <= 512 && utf8.ValidString(name) &&
+		strings.IndexFunc(name, unicode.IsControl) == -1
+}
 
 // --- Configuration ---
 
@@ -981,9 +986,7 @@ func handleSpawn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cwd or cloneOf is required", http.StatusBadRequest)
 		return
 	}
-	// Buffer names reach an elisp string literal via the bridge script;
-	// keep them on one line and short, everything else is escaped there.
-	if len(req.CloneOf) > 512 || strings.ContainsAny(req.CloneOf, "\n\r") {
+	if req.CloneOf != "" && !validSessionBufferName(req.CloneOf) {
 		http.Error(w, "invalid cloneOf", http.StatusBadRequest)
 		return
 	}
@@ -2172,7 +2175,7 @@ func handleLabel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName == "" || !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName == "" || !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -2208,7 +2211,7 @@ func handlePush(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName == "" || !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName == "" || !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -2250,7 +2253,7 @@ func handleFork(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if bufferName == "" || !validBufferName.MatchString(bufferName) {
+	if bufferName == "" || !validSessionBufferName(bufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -2327,9 +2330,8 @@ func handleKill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate buffer name: only allow characters that appear in agent-shell names
-	// (e.g. "Claude Code Agent @ myproject<2>")
-	if !validBufferName.MatchString(req.BufferName) {
+	// Validate the identity before passing it through the escaped Lisp bridge.
+	if !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -2498,6 +2500,7 @@ var bufferNameProject = regexp.MustCompile(`^.*? @ (.+?)(?:<\d+>)?$`)
 // name, or "".  It is the fallback where processCwd finds nothing (Windows
 // has neither /proc nor lsof); index.html's parseBufferName is the mirror.
 func projectFromBufferName(name string) string {
+	name, _, _ = strings.Cut(name, ": ")
 	if m := bufferNameProject.FindStringSubmatch(name); m != nil {
 		return m[1]
 	}

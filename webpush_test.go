@@ -308,7 +308,7 @@ func TestHandleNotifyRejectsBadInput(t *testing.T) {
 	f := useFakeSend(t)
 	cases := map[string]string{
 		"no buffer":  `{"title":"t","message":"m"}`,
-		"bad buffer": `{"bufferName":"evil\"(kill-emacs)","title":"t","message":"m"}`,
+		"bad buffer": `{"bufferName":"bad\nname","title":"t","message":"m"}`,
 		"no message": `{"bufferName":"b","title":"t"}`,
 		"not json":   `nope`,
 	}
@@ -747,7 +747,7 @@ func TestHandlePresenceAcceptsNotes(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	handlePresence(w, httptest.NewRequest(http.MethodPost, "/api/presence",
-		strings.NewReader(`{"visible":true,"bufferName":"evil\"(kill-emacs)"}`)))
+		strings.NewReader(`{"visible":true,"bufferName":"bad\nname"}`)))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("bad buffer status = %d", w.Code)
 	}

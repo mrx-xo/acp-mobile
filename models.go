@@ -35,7 +35,7 @@ func handleModels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName == "" || !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName == "" || !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}
@@ -75,7 +75,7 @@ func handleModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BufferName == "" || !validBufferName.MatchString(req.BufferName) {
+	if req.BufferName == "" || !validSessionBufferName(req.BufferName) {
 		http.Error(w, "invalid buffer name", http.StatusBadRequest)
 		return
 	}

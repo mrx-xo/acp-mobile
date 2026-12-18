@@ -109,7 +109,7 @@ func TestModelHandlersErrors(t *testing.T) {
 				})
 			}
 			argsFile := installFakeEmacsclient(t, "nil")
-			for _, body := range []string{"{", `{}`, `{"bufferName":42}`, `{"bufferName":"bad\\"}`} {
+			for _, body := range []string{"{", `{}`, `{"bufferName":42}`, `{"bufferName":"bad\n"}`} {
 				rec := postJSON(t, tc.handler, body)
 				if rec.Code != http.StatusBadRequest {
 					t.Fatalf("body %s: status = %d", body, rec.Code)

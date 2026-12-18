@@ -2166,7 +2166,7 @@ function canonicalModelName(id, models = [], bufferName = '') {
 
 // "Claude Agent @ acp-mobile<4>" -> {project: "acp-mobile", ordinal: "4"}.
 function parseBufferName(name) {
-  const m = /^(.*?) @ (.+?)(?:<(\d+)>)?$/.exec(name || '');
+  const m = /^(.*?) @ (.+?)(?:<(\d+)>)?$/.exec((name || '').split(': ', 1)[0]);
   return m ? {agent: m[1], project: m[2], ordinal: m[3] || ''} : {agent: '', project: '', ordinal: ''};
 }
 

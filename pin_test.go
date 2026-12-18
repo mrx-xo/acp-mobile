@@ -93,8 +93,8 @@ func TestPinHandlerRejectsInvalidRequests(t *testing.T) {
 			body: `{"bufferName":""}`,
 		},
 		{
-			name: "quote in buffer name",
-			body: `{"bufferName":"Claude Agent @ \"x\""}`,
+			name: "control in buffer name",
+			body: `{"bufferName":"Claude Agent @ x\n"}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

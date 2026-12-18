@@ -74,7 +74,7 @@ func TestHandlePushRejectsNonPost(t *testing.T) {
 }
 
 func TestHandlePushRejectsInvalidBufferName(t *testing.T) {
-	body := strings.NewReader(`{"bufferName":"evil\"(kill-emacs)","enabled":true}`)
+	body := strings.NewReader(`{"bufferName":"bad\nname","enabled":true}`)
 	w := httptest.NewRecorder()
 	handlePush(w, httptest.NewRequest(http.MethodPost, "/api/push", body))
 	if w.Code != http.StatusBadRequest {

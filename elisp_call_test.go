@@ -113,12 +113,12 @@ func TestKillHandlerResult(t *testing.T) {
 	} {
 		t.Run(tc.reply, func(t *testing.T) {
 			argsFile := installFakeEmacsclient(t, tc.reply)
-			rec := postJSON(t, handleKill, `{"bufferName":"Codex @ x: test chat"}`)
+			rec := postJSON(t, handleKill, `{"bufferName":"Codex @ x: Jo’s \"quoted\" [test] & λ"}`)
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 			}
 			args, _ := os.ReadFile(argsFile)
-			if !strings.Contains(string(args), `(meta-agent-shell-close-session "Codex @ x: test chat")`) {
+			if !strings.Contains(string(args), `(meta-agent-shell-close-session "Codex @ x: Jo’s \"quoted\" [test] & λ")`) {
 				t.Fatalf("emacsclient args = %q", args)
 			}
 		})
