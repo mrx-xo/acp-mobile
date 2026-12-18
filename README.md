@@ -277,5 +277,6 @@ and have notifications enabled on the intended phone. Its `RUNBOOK.md`,
 storage, recovery, and physical-device acceptance. No new Syzygy notification
 subscription is needed. Remove `SYZYGY_STAGE_ORIGIN` to disable this integration.
 
-Status: implemented on `feat/stage-handoff`; deployment and physical phone
-acceptance pending. Preserve the deployed private reader when making the release.
+Status: deployed on 2026-12-18, preserving the private reader. Automated
+handoff and regression checks pass; physical phone notification acceptance
+is pending. The Stage runbook owns deployment and rollback details.
