@@ -8,6 +8,23 @@ Mobile web UI for [ACP](https://github.com/zed-industries/agent-client-protocol)
 
 Discovers all live acp-multiplex sockets on the machine, groups them by project, and lets you chat with any session from your phone.
 
+## Branches and releases
+
+- `master` tracks the original upstream (`origin/master`).
+- `dev` is public development and tracks `fork/dev`. The main checkout uses it.
+- `prod` is the complete private production source, including the embedded
+  reader, and tracks `forge/prod` in a separate worktree.
+
+Make public changes on `dev` or a temporary feature branch based on it. Promote
+reviewed changes into `prod`, preserving its private additions. Never merge
+`prod` back into `dev` or push private source to the public `fork` remote.
+Private-only changes belong on `prod` or a private feature branch based on it.
+
+Deployment builds an exact reviewed commit from `prod`; the machine-local
+`acpMobileCommit` pin records the installed version. A branch push alone does
+not deploy. See `CLAUDE.md` for the build and verification procedure.
+Older `release/*` branches are historical snapshots; new releases use `prod`.
+
 ## Features
 
 - **Session discovery** — automatically finds all active acp-multiplex sockets, groups by project
