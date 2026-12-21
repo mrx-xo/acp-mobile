@@ -64,6 +64,109 @@ func newChatTestPage(t *testing.T) *chromePage {
 	return page
 }
 
+// Closest coverage: TestNewChatPhotosSendAsFirstPromptAndTouchStartLaunches
+// checks delivery after launch. This holds both startup boundaries open to
+// verify the conversation before either the request or discovery completes.
+func TestNewChatOpensConversationBeforeLaunchCompletes(t *testing.T) {
+	page := newChatTestPage(t)
+	page.waitFor(t, `spCatalog.agents.length === 3 && spawnPresets.length === 1`)
+	state := page.evalObject(t, `(()=>{
+  applySpawnPreset('s');openSpawnView('prompt');
+  currentSessionKey='previous';currentBufferName='Previous chat';sessionId='previous';
+  promptEl.value='Keep my previous draft';messagesEl.innerHTML='<div class="msg">Previous transcript</div>';
+  window.__closed=0;ws={close:()=>window.__closed++,onmessage:()=>{},onclose:()=>{}};
+  window.__posts=0;window.__listed=false;window.__connected=[];
+  connect=(pid)=>window.__connected.push(pid);
+  const original=fetch;window.fetch=async(url,opts)=>{
+    if(url.endsWith('/api/spawn')){window.__posts++;return new Promise(r=>window.__release=r);}
+    if(url.endsWith('/api/sessions'))return {ok:true,json:async()=>({sessions:window.__listed?[{pid:2,sessionId:'intended',bufferName:'intended chat'}]:[]})};
+    return original(url,opts);
+  };
+  SPAWN_POLL_MS=5;window.__launch=spStart();spStart();
+  return {chat:chatViewEl.classList.contains('visible'),sheet:spSheet.classList.contains('visible'),
+    old:messagesEl.textContent.includes('Previous transcript'),status:document.getElementById('startup-status').textContent,
+    composer:document.getElementById('input-area').inert,send:sendBtn.disabled,session:sessionId,
+    title:headerTitleMain.textContent,closed:window.__closed,posts:window.__posts,
+    draft:localStorage.getItem('acp-draft:previous'),focused:document.activeElement.tagName};
+ })()`)
+	if state["chat"] != true || state["sheet"] != false || state["old"] != false || state["composer"] != true || state["send"] != true || state["session"] != nil || state["closed"] != float64(1) || state["posts"] != float64(1) || state["draft"] != "Keep my previous draft" || state["focused"] != "H2" || state["title"] != "acp-mobile" {
+		t.Fatalf("Start immediately enters a clean, disconnected conversation: %#v", state)
+	}
+	saveUIShot(t, page, "new-chat-starting")
+	page.eval(t, `window.__release({ok:true,json:async()=>({bufferName:'intended chat'})})`)
+	page.waitFor(t, `document.getElementById('startup-status').textContent.includes('Connecting')`)
+	state = page.evalObject(t, `(async()=>{window.__listed=true;await window.__launch;return {
+    buffer:currentBufferName,connected:window.__connected,loading:!!document.querySelector('.chat-startup'),
+    composer:document.getElementById('input-area').inert,pending:spRecoveryBuffer};})()`)
+	if state["buffer"] != "intended chat" || fmt.Sprint(state["connected"]) != "[2]" || state["loading"] != false || state["composer"] != false || state["pending"] != "" {
+		t.Fatalf("discovery fills the same conversation with its actual session: %#v", state)
+	}
+}
+
+// Closest coverage: TestNewChatCustomPresetPinsAndPartialFailure checks draft
+// retention. These cases exercise the visible recovery controls in the chat.
+func TestNewChatStartupRecovery(t *testing.T) {
+	for _, failure := range []string{"rejected", "partial", "delayed"} {
+		t.Run(failure, func(t *testing.T) {
+			page := newChatTestPage(t)
+			page.waitFor(t, `spCatalog.agents.length === 3 && spawnPresets.length === 1`)
+			state := page.evalObject(t, `(async()=>{
+  const failure=`+fmt.Sprintf("%q", failure)+`;
+  applySpawnPreset('s');openSpawnView('prompt');spDraft.task='Keep this message';
+  let posts=0,ready=false;connect=()=>{};SPAWN_POLL_MS=1;
+  const original=fetch;window.fetch=async(url,opts)=>{
+    if(url.endsWith('/api/spawn')){posts++;return {ok:ready||failure==='delayed',json:async()=>ready||failure==='delayed'?{bufferName:'intended chat'}:{error:'Could not apply settings',...(failure==='partial'?{bufferName:'intended chat'}:{})}};}
+    if(url.endsWith('/api/sessions'))return {ok:true,json:async()=>({sessions:ready?[{pid:2,sessionId:'intended',bufferName:'intended chat'}]:[]})};
+    return original(url,opts);
+  };
+  await spStart();
+  const failed={chat:chatViewEl.classList.contains('visible'),sheet:spSheet.classList.contains('visible'),
+    busy:document.querySelector('.chat-startup').dataset.busy,
+    actions:!document.querySelector('.startup-actions').hidden,task:spDraft.task};
+  document.querySelector('[aria-label="Return to new chat draft"]').click();
+  const draftVisible=spSheet.classList.contains('visible');hideSpawnSheet();
+  ready=true;document.querySelector('[aria-label="Retry opening chat"]').click();
+  for(let i=0;i<100&&spBusy;i++)await new Promise(r=>setTimeout(r,5));
+  return {failed,draftVisible,posts,buffer:currentBufferName,task:spDraft.task};
+ })()`)
+			failed := state["failed"].(map[string]interface{})
+			wantPosts, wantTask := float64(1), ""
+			if failure == "rejected" {
+				wantPosts = 2
+			}
+			if failure == "partial" {
+				wantTask = "Keep this message"
+			}
+			if failed["chat"] != true || failed["sheet"] != false || failed["busy"] != "false" || failed["actions"] != true || failed["task"] != "Keep this message" || state["draftVisible"] != true || state["posts"] != wantPosts || state["buffer"] != "intended chat" || state["task"] != wantTask {
+				t.Fatalf("startup recovers visibly without duplicating an accepted launch: %#v", state)
+			}
+		})
+	}
+}
+
+// No previous test covers navigation while the creation request is in flight.
+func TestNewChatStartupDoesNotStealNavigation(t *testing.T) {
+	page := newChatTestPage(t)
+	page.waitFor(t, `spCatalog.agents.length === 3 && spawnPresets.length === 1`)
+	state := page.evalObject(t, `(async()=>{
+  applySpawnPreset('s');openSpawnView('prompt');SPAWN_POLL_MS=1;connect=()=>{};
+  let release;const original=fetch;window.fetch=async(url,opts)=>{
+    if(url.endsWith('/api/spawn'))return new Promise(r=>release=r);
+    if(url.endsWith('/api/sessions'))return {ok:true,json:async()=>({sessions:[{pid:2,bufferName:'intended chat'}]})};
+    return original(url,opts);
+  };
+  const launch=spStart();showOrrery();
+  openSpawnSheet('/other');const cwd=spDraft.cwd;
+  selectSession({pid:3,sessionId:'other',bufferName:'Other chat'});
+  release({ok:true,json:async()=>({bufferName:'intended chat'})});await launch;
+  return {buffer:currentBufferName,pending:spRecoveryBuffer,composer:document.getElementById('input-area').inert,
+    cwd,sheet:spSheet.classList.contains('visible'),startup:!!document.querySelector('.chat-startup')};
+ })()`)
+	if state["buffer"] != "Other chat" || state["pending"] != "intended chat" || state["composer"] != false || state["cwd"] != "/src/acp-mobile" || state["sheet"] != false || state["startup"] != false {
+		t.Fatalf("late startup keeps its recovery target without navigating or changing the launch: %#v", state)
+	}
+}
+
 func TestCloneSettingsFailureRetainsExactChatForRetry(t *testing.T) {
 	page := newChatTestPage(t)
 	state := page.evalObject(t, `(async()=>{
@@ -912,7 +1015,7 @@ func TestNewChatFirstPromptWaitsForTheDraftsMachine(t *testing.T) {
   SPAWN_POLL_MS=5;const sent=[];
   // The hub's chat of the same name is open first; only the peer's may get the message.
   selectSession=s=>{currentBufferName=s.bufferName;currentSockMachine=s.machine;sessionId=s.sessionId;replayMode=false;processing=false;ws={readyState:1,send:raw=>sent.push(raw)};};
-  currentBufferName='new chat';currentSockMachine='mrx';sessionId='hub';replayMode=false;processing=false;ws={readyState:1,send:raw=>sent.push('WRONG')};
+  currentBufferName='new chat';currentSockMachine='mrx';sessionId='hub';replayMode=false;processing=false;ws={readyState:1,close:()=>{},send:raw=>sent.push('WRONG')};
   spGo.click();
   for(let i=0;i<100&&!sent.length;i++)await new Promise(r=>setTimeout(r,20));
   return {sent:sent.length,wrong:sent.includes('WRONG'),machine:currentSockMachine};
@@ -927,12 +1030,12 @@ func TestSpawnToAsleepMachineKeepsDraft(t *testing.T) {
 	state := page.evalObject(t, `(async()=>{await `+launchOnPeer+`;
   spImages=[{data:'photo',mimeType:'image/jpeg',thumb:''}];
   await spStart();
-  return {message:spEl('message').textContent,open:spSheet.classList.contains('visible'),task:spDraft.task,cwd:spDraft.cwd,machine:spDraft.machine,
+  return {message:document.getElementById('startup-status').textContent,open:spSheet.classList.contains('visible'),chat:chatViewEl.classList.contains('visible'),task:spDraft.task,cwd:spDraft.cwd,machine:spDraft.machine,
     settings:{...spDraft.settings},images:spImages.length,stored:JSON.parse(localStorage.getItem('syzygy.launch.draft')),busy:spBusy,recovery:spRecoveryBuffer};
  })()`)
 	stored := state["stored"].(map[string]interface{})
 	settings := state["settings"].(map[string]interface{})
-	if state["message"] != "NEMESIS did not answer" || state["open"] != true || state["task"] != "keep me" || state["cwd"] != "/src/dotfiles" || state["machine"] != "vengeance" ||
+	if state["message"] != "NEMESIS did not answer" || state["open"] != false || state["chat"] != true || state["task"] != "keep me" || state["cwd"] != "/src/dotfiles" || state["machine"] != "vengeance" ||
 		settings["agent"] != "gemini" || state["images"] != float64(1) || stored["machine"] != "vengeance" || stored["task"] != "keep me" || state["busy"] != false || state["recovery"] != "" {
 		t.Fatalf("a failed spawn must keep the whole draft and show the server's text: %#v", state)
 	}

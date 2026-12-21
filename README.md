@@ -124,7 +124,12 @@ New chat opens a Home, Project, Agent, Prompt stepper. Home remembers pinned
 and recent launch combinations; reopening an unfinished draft resumes its step.
 On Prompt, use the `+` button inside the message bubble at its top left to attach photos;
 remove selected images with their thumbnail controls before starting. A
-single touch on `Start` dismisses the keyboard and launches the chat.
+single touch on `Start` dismisses the keyboard and immediately opens an empty
+conversation. Startup progress appears inside that conversation while the agent
+starts and its session is discovered; the composer becomes available on connection.
+If startup fails or discovery takes too long, use the retry icon to check the
+created chat again, or the back icon beside it to return to the preserved draft.
+Leaving during startup does not pull you back when the agent becomes available.
 Photos are sent with the first message once the new chat connects. Photos
 are held in page memory, so reloading before delivery loses the attachments
 but preserves the text draft. If delivery times out, reopen New chat and use

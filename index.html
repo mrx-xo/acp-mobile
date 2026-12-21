@@ -679,6 +679,20 @@ html.vp-settling #history-dock, html.vp-settling #input-area { opacity: 0; point
   -webkit-overflow-scrolling: touch;
 }
 
+/* A new conversation is visible before its agent has a socket. */
+.chat-startup { padding: 24px 4px; color: var(--fg-dim); }
+.chat-startup h2 { color: var(--fg); font-size: 18px; margin: 0 0 10px; outline: none; }
+.chat-starting #attach-row { display: none; }
+.chat-startup p { margin: 0; line-height: 1.6; max-width: 36em; }
+.chat-startup .startup-progress { width: 32px; height: 3px; margin-bottom: 20px; background: var(--fg-dim); animation: startup-pulse 1.4s ease-in-out infinite alternate; }
+.chat-startup[data-busy="false"] .startup-progress { display: none; }
+.startup-actions { display: flex; gap: 12px; margin-top: 20px; }
+.startup-actions[hidden] { display: none; }
+.startup-actions button { min-width: 44px; min-height: 44px; border: 1px solid var(--bg2); border-radius: 8px; background: var(--bg1); color: var(--fg); }
+.startup-actions img { width: 20px; height: 20px; vertical-align: middle; }
+@keyframes startup-pulse { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .chat-startup .startup-progress { animation: none; } }
+
 /* Shared message container */
 .msg {
   margin-bottom: 12px; padding: 12px; border-radius: 10px;
@@ -6651,6 +6665,12 @@ function makeSessionCard(s, name) {
 }
 
 function selectSession(session) {
+  prepareChatSession(session);
+  restoreConversationPreview();
+  connect(String(session.pid), session.machine);
+}
+
+function prepareChatSession(session, starting = false) {
   rememberConversationPreview();
   previewKey = previewIdentity(session);
   conversationTiming = {started: performance.now(), firstVisibleMs: null, syncedMs: null};
@@ -6659,14 +6679,14 @@ function selectSession(session) {
   resetDiffReview();
   closeFileViewer();
   closeFileBrowser();
-  markViewed(session);
+  if (!starting) markViewed(session);
   stashDraft(); // the chat being left keeps its own half-typed text
   currentSockPid = session.pid;
   currentSockMachine = session.machine || null;
   headerGit = null;
   headerModel = '';
-  fetchGitStatus();
-  currentSessionKey = sKey(session);
+  if (!starting) fetchGitStatus();
+  currentSessionKey = starting ? session.key : sKey(session);
   restoreDraft();
   // A NEW session: wipe before dialing so the old chat never sits under
   // a different session's header. Only same-session reconnects keep it.
@@ -6693,8 +6713,28 @@ function selectSession(session) {
   }
 
   showChat();
-  restoreConversationPreview();
-  connect(String(session.pid), session.machine);
+  chatViewEl.classList.toggle('chat-starting', starting);
+  document.getElementById('input-area').inert = starting;
+  promptEl.placeholder = starting ? 'Waiting for the agent…' : 'Message the agent...';
+  if (starting) {
+    // Detach the previous chat before any asynchronous launch work can finish.
+    if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; ws.close(); ws = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    clearSilenceTimer();
+    disconnectedAt = null;
+    cancelHistoryLoad();
+    resetOlderHistory();
+    resetReplayBuffer();
+    previewKey = null;
+    headerModelToken++; gitStatusToken++;
+    headerTitleMain.textContent = session.title;
+    headerTitleOrd.textContent = '';
+    headerModel = session.model;
+    renderHeaderSub();
+    statusText.textContent = 'Starting…';
+    statusText.className = 'header-status';
+    return;
+  }
 }
 
 function showChat() {
@@ -6710,6 +6750,9 @@ function showChat() {
 }
 
 function showOrrery() {
+  chatViewEl.classList.remove('chat-starting');
+  document.getElementById('input-area').inert = false;
+  promptEl.placeholder = 'Message the agent...';
   rememberConversationPreview();
   previewKey = null;
   resetOlderHistory();
@@ -6837,7 +6880,32 @@ function persistSpawnDraft() { spWrite('draft', {...spDraft, pendingBuffer:spRec
 function spIcon(name) { const img = document.createElement('img'); img.src = basePath + '/assets/new-chat/' + name + '.svg'; img.alt = ''; img.width = 20; img.height = 20; return img; }
 function spButtonIcon(el, icon) { el.replaceChildren(spIcon(icon)); }
 for (const [id, icon] of Object.entries({close:'close',back:'back',release:'reset','picker-action':'confirm'})) spButtonIcon(spEl(id), icon);
-function spMessage(message) { spEl('message').textContent = message; spEl('message').hidden = !message; }
+function spMessage(message) {
+  spEl('message').textContent = message; spEl('message').hidden = !message;
+  const status = document.getElementById('startup-status');
+  if (status) status.textContent = message;
+}
+function spOpenStartingChat() {
+  const key = 'starting:' + Date.now();
+  // Close the form without returning focus to the old conversation.
+  spReturnFocus = null;
+  hideSpawnSheet(true);
+  prepareChatSession({key, pid:null, machine:spDraft.machine, cwd:spDraft.cwd,
+    title:spDraft.name.trim() || spProjectName(spDraft.cwd, spDraft.machine),
+    model:spModelName(spDraft.settings)}, true);
+  const panel = document.createElement('section');
+  panel.className = 'chat-startup'; panel.dataset.busy = 'true';
+  panel.innerHTML = '<div class="startup-progress" aria-hidden="true"></div>' +
+    '<h2 tabindex="-1">Opening your chat</h2><p id="startup-status" role="status" aria-live="polite"></p>' +
+    '<div class="startup-actions" hidden><button type="button" aria-label="Retry opening chat" title="Retry opening chat"></button>' +
+    '<button type="button" aria-label="Return to new chat draft" title="Return to new chat draft"></button></div>';
+  const [retry, draft] = panel.querySelectorAll('button');
+  retry.appendChild(spIcon('reset')); retry.onclick = () => spStart();
+  draft.appendChild(spIcon('back')); draft.onclick = () => openSpawnSheet();
+  messagesEl.appendChild(panel);
+  panel.querySelector('h2').focus({preventScroll:true});
+  return {panel, here:() => currentSessionKey === key && chatViewEl.classList.contains('visible')};
+}
 let spModelOpen = new Set();
 function spAgent() { return spCatalog.agents.find(a => a.id === spDraft.settings.agent); }
 function spChoices(field) { const a = spAgent(); return field === 'agent' ? spCatalog.agents : (a?.[{model:'models',mode:'modes',effort:'efforts'}[field]] || []); }
@@ -7179,6 +7247,7 @@ function spResumeStep() {
 // query: ask which machine -- no project or machine chosen, the Project step opened
 // with its search prefilled.
 function openSpawnSheet(cwd, step='', machine='', query) {
+  if (spBusy) { showToast('Your new chat is still starting'); return; }
   spReturnFocus=document.activeElement;
   spMessage('');
   const asking=query !== undefined && !spRecoveryBuffer;
@@ -7200,8 +7269,8 @@ function openSpawnSheet(cwd, step='', machine='', query) {
   if(spRecoveryBuffer)spMessage('A chat was already created. Use the arrow below to open it; it will not start another chat.');
   persistSpawnDraft();loadSpawnPresets();loadSpawnProjects();loadSpawnCatalog();syncHistoryDock();
 }
-function hideSpawnSheet() {
-  if(spBusy)return;
+function hideSpawnSheet(starting = false) {
+  if(spBusy && starting !== true)return;
   persistSpawnDraft();spScrim.classList.remove('visible');spSheet.classList.remove('visible');syncHistoryDock();
   for(const [el,inert] of spInertSiblings)el.inert=inert;spInertSiblings.clear();
   if(spReturnFocus?.isConnected)spReturnFocus.focus({preventScroll:true});
@@ -7274,26 +7343,34 @@ function openSpawnedSession(bufferName, prevKeys, machine='', beforeSelect=null)
   selectSession(fresh);
   return fresh;
 }
-async function waitForSpawn(bufferName, prevKeys=new Set(), machine='') {
-  for(let i=0;i<15;i++) { await new Promise(r=>setTimeout(r,SPAWN_POLL_MS));await loadSessions(true);if(openSpawnedSession(bufferName,prevKeys,machine))return true; }
+async function waitForSpawn(bufferName, prevKeys=new Set(), machine='', shouldOpen=null) {
+  for(let i=0;i<15;i++) {
+    await new Promise(r=>setTimeout(r,SPAWN_POLL_MS));await loadSessions(true);
+    if(shouldOpen && !shouldOpen())return false;
+    if(openSpawnedSession(bufferName,prevKeys,machine))return true;
+  }
   return false;
 }
-async function spawnAndOpen(body) {
+async function spawnAndOpen(body, shouldOpen=null) {
   const prevKeys=new Set(lastSessions.map(sKey));
   const resp=await fetch(basePath+'/api/spawn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await resp.json();
   if(data.error || resp.ok===false) { const err=new Error(data.error || 'Launch failed');err.bufferName=data.bufferName;throw err; }
   if(body.cloneOf) { if(!data.bufferName)throw new Error('Launch returned no chat identifier. Check the chat list before retrying.');cloneRecoveryBuffer=data.bufferName;cloneRecoveryMachine=body.machine||''; }
   if(body.settings) { if(!data.bufferName)throw new Error('Launch returned no chat identifier. Check the chat list before retrying.');spRecoveryBuffer=data.bufferName;if(spFirstPrompt && !spFirstPrompt.bufferName)spFirstPrompt.bufferName=data.bufferName;persistSpawnDraft(); }
-  return waitForSpawn(data.bufferName,prevKeys,body.machine||'');
+  if(shouldOpen && shouldOpen())spMessage('Agent started. Connecting to your chat…');
+  return waitForSpawn(data.bufferName,prevKeys,body.machine||'',shouldOpen);
 }
 async function spStart() {
-  if(spBusy || spImagesLoading || spGo.disabled)return;
-  spBusy=true;renderSpawnStep();spMessage(spRecoveryBuffer?'Finding your chat…':'Starting chat…');
+  if(spBusy) { showToast('Your new chat is still starting'); return; }
+  if(spImagesLoading || spGo.disabled)return;
+  spBusy=true;renderSpawnStep();
+  const opening=spOpenStartingChat();
+  spMessage(spRecoveryBuffer?'Finding your chat…':'Starting the agent…');
   const machine=spKey(spDraft.machine);
   if(!spRecoveryBuffer)spFirstPrompt=spImages.length ? {bufferName:'',text:spDraft.task,images:spImages.slice(),machine} : null;
   try {
-    const opened=spRecoveryBuffer ? await waitForSpawn(spRecoveryBuffer,new Set(),machine) : await spawnAndOpen(machineBody({cwd:spDraft.cwd,name:spDraft.name.trim(),task:spFirstPrompt ? '' : spDraft.task,settings:{...spDraft.settings}},machine));
+    const opened=spRecoveryBuffer ? await waitForSpawn(spRecoveryBuffer,new Set(),machine,opening.here) : await spawnAndOpen(machineBody({cwd:spDraft.cwd,name:spDraft.name.trim(),task:spFirstPrompt ? '' : spDraft.task,settings:{...spDraft.settings}},machine),opening.here);
     if(opened) {
       {const entry={path:spDraft.cwd,machine:spKey(machine)};spRecent=[entry,...spRecent.filter(p=>!spSameProject(p,entry))].slice(0,12);spWrite('recent',spRecent);}
       spRecordCombo({cwd:spDraft.cwd,preset:spDraft.preset,machine,settings:spDraft.settings});
@@ -7305,9 +7382,17 @@ async function spStart() {
       }
       spDraft.name='';spBusy=false;spMessage('');persistSpawnDraft();hideSpawnSheet();spDeliverFirstPrompt();
     }
-    else spMessage('Chat created; waiting for it to appear. Use the arrow to check again without creating another.');
-  } catch(err) { if(err.bufferName){spRecoveryBuffer=err.bufferName;spRecoveryKeepsTask=true;if(spFirstPrompt && !spFirstPrompt.bufferName)spFirstPrompt.bufferName=err.bufferName;}else spFirstPrompt=null;persistSpawnDraft();spMessage(err.message+(spRecoveryBuffer?' The chat exists; use the arrow to open it. Your first message is still in this draft.':'')); }
-  finally {spBusy=false;renderSpawnStep();}
+    else spMessage('Your chat is taking longer to appear. Retry to check again without creating another chat.');
+  } catch(err) { if(err.bufferName){spRecoveryBuffer=err.bufferName;spRecoveryKeepsTask=true;if(spFirstPrompt && !spFirstPrompt.bufferName)spFirstPrompt.bufferName=err.bufferName;}else spFirstPrompt=null;persistSpawnDraft();spMessage(err.message+(spRecoveryBuffer?' The chat exists; retry to open it. Your first message is still in your draft.':'')); }
+  finally {
+    spBusy=false;renderSpawnStep();
+    if(opening.here()) {
+      opening.panel.dataset.busy='false';
+      opening.panel.querySelector('h2').textContent=spRecoveryBuffer ? 'Your chat is not ready yet' : 'Could not start your chat';
+      opening.panel.querySelector('.startup-actions').hidden=false;
+      statusText.textContent='Not connected';
+    }
+  }
 }
 // iOS: with the keyboard up, the first tap on Start only dismissed the
 // keyboard; the footer moved before the click landed. Start on the touch
